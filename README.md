@@ -322,15 +322,15 @@ package that PowerPoint then refuses to open; a slide master without a theme is 
 classic example, and the SDK validator catches it where no assertion about the
 object model would.
 
-`Relationships_resolve_in_both_directions` exists because the schema validator is
-not enough, which this repository learned the hard way. The schema describes the XML
-*inside* each part. It says nothing about the relationships *between* parts, so a
-package can be fully schema-valid and still structurally broken. The real defect:
-`masterPart.AddNewPart<SlideLayoutPart>()` creates master → layout but not its
-reverse, which left `ppt/slideLayouts/_rels/` empty and the layout orphaned.
-Validation passed, every structural assertion passed, and PowerPoint offered to
-repair the file on open. Schema validity and package integrity are separate
-properties and need separate tests.
+`Every_slide_layout_relates_back_to_a_slide_master` exists because the schema
+validator is not enough, which this repository learned the hard way. The schema
+describes the XML *inside* each part. It says nothing about the relationships
+*between* parts, so a package can be fully schema-valid and still structurally
+broken. The real defect: `masterPart.AddNewPart<SlideLayoutPart>()` creates
+master → layout but not its reverse, which left `ppt/slideLayouts/_rels/` empty and
+the layout orphaned. Validation passed, every structural assertion passed, and
+PowerPoint offered to repair the file on open. Schema validity and package integrity
+are separate properties and need separate tests.
 
 `Fills_the_named_placeholders` asserts that `{{title}}` is *gone* — if a shape
 lookup silently misses, the deck still opens and still looks plausible, it just says
