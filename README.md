@@ -1,11 +1,12 @@
 # Asynchronous report generation in ASP.NET Core
 
-Spreadsheet generation that takes minutes per request, moved off the request thread
+Document generation that takes minutes per request, moved off the request thread
 onto a bounded work queue, so the API answers immediately and clients poll for
 status instead of holding a connection open.
 
 .NET 8 · bounded `System.Threading.Channels` · hosted `BackgroundService` workers ·
-OpenXML SDK · SQL Server or in-memory job state · 34 tests
+OpenXML SDK, spreadsheet and template-driven presentation pipelines ·
+SQL Server or in-memory job state · Blazor dashboard · 50 tests
 
 ---
 
@@ -71,17 +72,70 @@ the worker to notify the UI, which couples them and shows nothing when a second
 instance ran the job. Polling reads the same persisted state the API does, so the
 dashboard is correct regardless of which instance did the work.
 
-### Where data comes from
+## Two output pipelines
 
-`IReportDataSource` is separate from `IDocumentGenerator` on purpose: one answers
-"what data", the other "what file". Collapsing them is what makes a generator
-impossible to reuse, because every new data shape then needs a new generation
-method rather than a new query.
+Both satisfy `IDocumentGenerator`, so nothing upstream knows which one ran.
+Selected by `Documents:Format`.
 
-`ReportDataSet` carries column names alongside rows, so the writer handles any
-shape of tabular data and changing the query does not touch the writer. Two
-implementations: synthetic (deterministic, the default, no database) and SQL
-Server.
+### Spreadsheet (default)
+
+Writes an `.xlsx` from scratch, one worksheet per section, with full row detail.
+Handles Excel's constraints on sheet names: 31 characters, no `: \ / ? * [ ]`, no
+duplicates within a workbook.
+
+### Presentation
+
+Template-driven, and a closer match to how document pipelines are usually built:
+
+```
+ITemplateSource.CreateWorkingCopyAsync()     a copy per section, never the original
+        |
+        v
+locate named placeholders, fill from IReportDataSource
+        |
+        v
+one deck saved per section
+        |
+        v
+IDeckMerger.MergeAsync(decks, final)         merged into one deliverable
+        |
+        v
+intermediates deleted
+```
+
+**Shapes are located by name, and that is the point.** Every shape in a `.pptx`
+carries a name in `NonVisualDrawingProperties.Name`. This looks placeholders up by
+name — `ph-title`, `ph-subtitle`, `ph-body` — and writes into them.
+
+The alternative, which systems like this usually grow into, is computing layout in
+code: walking to a slide by index, reaching a shape by position, setting `Offset`
+and `Extents` by hand. That works, and it puts layout in C#. Every new template
+variant then needs its own generation method because the coordinates differ, and a
+system with fifty variants ends up with fifty near-identical methods and thousands
+of hardcoded coordinates.
+
+Name-based lookup inverts it. Layout belongs to the template, where a designer can
+change it without a deployment, and one generator serves every template honouring
+the naming contract.
+
+**The template is authored in code, not committed as a `.pptx`.** A binary template
+cannot be reviewed in a diff, so nobody notices when branding or client content
+creeps in. A generated one is guaranteed to carry no logo, no theme and no
+trademark, and it can be tested — `GeneratedTemplateSourceTests` validates it
+against the OpenXML schema and asserts every placeholder name exists. Swapping in
+a real `.pptx` means one new `ITemplateSource`; nothing else changes.
+
+**Merging clones slide parts between packages.** A slide is not self-contained: it
+references a layout, which references a master, which references a theme.
+`PresentationPart.AddPart(sourceSlidePart)` deep-copies the part and everything it
+relates to, which is why `DeckMerger` is short. The remaining work is giving each
+slide a unique `SlideId` and appending them in `SlideIdList` order rather than part
+enumeration order, which is not reliably the same.
+
+```bash
+# switch pipelines
+Documents__Format=Presentation dotnet run --project TaskQueue.Api
+```
 
 ### Four decisions worth explaining
 
@@ -216,7 +270,8 @@ switches the data source. They are independent — either, both, or neither.
 | `Queue:Capacity` | 100 | bounded channel size |
 | `StalledJobMonitor:SweepInterval` | 00:03:00 | how often to sweep |
 | `StalledJobMonitor:StalledAfter` | 00:15:00 | must exceed the slowest legitimate report |
-| `Documents:OutputDirectory` | temp path | where workbooks are written |
+| `Documents:OutputDirectory` | temp path | where output is written |
+| `Documents:Format` | `Spreadsheet` | or `Presentation` |
 | `ConnectionStrings:JobLog` | unset | unset means in-memory job state |
 | `ConnectionStrings:Reporting` | unset | unset means synthetic data |
 
@@ -228,7 +283,7 @@ switches the data source. They are independent — either, both, or neither.
 dotnet test
 ```
 
-34 tests, no database and no network required.
+50 tests, no database and no network required.
 
 | file | covers |
 |:--|:--|
@@ -237,10 +292,20 @@ dotnet test
 | `StalledJobMonitorTests` | the precedence regression, queued jobs untouched, finished jobs never reopened |
 | `ReportsControllerTests` | 202 with a job id, nothing generated during the request, completion and failure recorded |
 | `SpreadsheetGeneratorTests` | the file opens, one sheet per section, duplicate and over-long names, forbidden characters, cancellation |
+| `GeneratedTemplateSourceTests` | schema validation, every placeholder name present, a separate copy per call |
+| `PresentationGeneratorTests` | schema validation, one slide per section, unique slide ids, placeholders actually filled, intermediates cleaned up |
 
-The spreadsheet tests write real files to a temp directory and delete it afterwards.
-They assert the workbook's shape, not its formatting — asserting on cell styling is
-brittle and tells you nothing a reader of the file would not see immediately.
+The document tests write real files to a temp directory and delete it afterwards.
+They assert each package's shape and validate it against the OpenXML schema, and
+nothing about formatting — asserting on styling is brittle and tells you nothing a
+reader of the file would not see immediately.
+
+Two of them are worth singling out. `Passes_openxml_schema_validation` exists
+because OpenXML will happily write a package that PowerPoint then refuses to open;
+a slide master without a theme is the classic example, and only the SDK validator
+catches it. `Fills_the_named_placeholders` asserts that `{{title}}` is *gone* —
+if a shape lookup silently misses, the deck still opens and still looks plausible,
+it just says `{{title}}`.
 
 ---
 
@@ -260,6 +325,20 @@ an unawaited `Task.Run`.
 **No authentication.** `RequestedBy` is taken from the request body and trusted.
 Real deployments would take it from the authenticated principal.
 
-**Synthetic data.** The generator writes deterministic sample rows rather than
-reading a real source, so the repository demonstrates the pipeline rather than any
-particular dataset.
+**Merging duplicates slide layouts.** `AddPart` deep-copies each slide's subtree,
+which includes its layout, so a four-section deck carries four near-identical
+layout parts rather than sharing one. Measured: 461 bytes each, so it is bloat
+rather than a fault, and the package validates and opens. Deduplicating means
+remapping every slide's layout relationship after the merge and deleting the
+copies — worth doing against real templates carrying images and fonts, where it
+compounds, and not worth the risk here.
+
+**No chart injection.** The presentation pipeline fills text placeholders. A chart
+in a `.pptx` holds both an embedded workbook and a cached copy of its values, and
+both must be written or the chart renders stale numbers while the spreadsheet
+behind it is correct. That is the deepest part of this kind of pipeline and is not
+implemented here.
+
+**Synthetic data.** The default data source writes deterministic sample rows rather
+than reading a real system, so the repository demonstrates the pipeline rather than
+any particular dataset.

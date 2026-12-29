@@ -3,6 +3,7 @@ using TaskQueue.Api.Components;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
 using TaskQueue.Api.Jobs;
+using TaskQueue.Api.Presentations;
 using TaskQueue.Api.Queueing;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -59,6 +60,20 @@ else
 }
 
 builder.Services.AddScoped<IDocumentGenerator, SpreadsheetGenerator>();
+
+// Presentation pipeline: template -> per-section decks -> merged deliverable.
+builder.Services.AddScoped<ITemplateSource, GeneratedTemplateSource>();
+builder.Services.AddScoped<IDeckMerger, DeckMerger>();
+builder.Services.AddScoped<PresentationGenerator>();
+builder.Services.AddScoped<SpreadsheetGenerator>();
+
+// Which writer runs is configuration, because both satisfy IDocumentGenerator and
+// nothing upstream needs to know which one it got.
+var format = builder.Configuration.GetValue("Documents:Format", "Spreadsheet");
+builder.Services.AddScoped<IDocumentGenerator>(sp =>
+    string.Equals(format, "Presentation", StringComparison.OrdinalIgnoreCase)
+        ? sp.GetRequiredService<PresentationGenerator>()
+        : sp.GetRequiredService<SpreadsheetGenerator>());
 
 builder.Services.AddHostedService<QueuedHostedService>();
 builder.Services.AddHostedService<StalledJobMonitor>();
