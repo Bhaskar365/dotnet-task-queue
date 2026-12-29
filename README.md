@@ -29,7 +29,7 @@ id and a `Location` header pointing at the status endpoint.
 ## Design
 
 ```
-POST /api/reports
+POST /api/reports   (or the dashboard form)
        |
        v
   job recorded as Queued  ---------------------> SQL Server (or in-memory)
@@ -41,18 +41,47 @@ POST /api/reports
   QueuedHostedService  (BackgroundService)
        |
        +-- opens a NEW DI scope per work item
-       +-- IDocumentGenerator.GenerateAsync(...)
+       +-- IReportDataSource.GetSectionAsync(...)      where the rows come from
+       +-- IDocumentGenerator.GenerateAsync(...)       how the workbook is written
        +-- marks Processing -> Completed / Failed
        |
   StalledJobMonitor  (BackgroundService, sweeps on an interval)
        |
        +-- closes out jobs stuck in Processing past a threshold
        v
-GET /api/reports/{jobId}      ->  job state
-GET /api/reports              ->  recent jobs
-GET /api/reports/queue        ->  current queue depth
-GET /health                   ->  queue depth and which store is active
+  /                             Blazor dashboard, polls every 2s
+  /new                          submit form
+  GET /api/reports/{jobId}      job state
+  GET /api/reports              recent jobs
+  GET /api/reports/queue        current queue depth
+  GET /health                   queue depth, which store and source are active
+  /swagger                      API explorer
 ```
+
+### The dashboard
+
+A Blazor Server page at `/` lists recent jobs and refreshes every two seconds, so
+you can watch a job move `Queued` → `Processing` → `Completed` with its duration
+and output path. `/new` submits one.
+
+It reads the repository directly rather than calling its own API over HTTP. Going
+through HTTP would mean a second code path to the same data and a second place for
+it to disagree. Polling rather than pushing is deliberate too: a push would need
+the worker to notify the UI, which couples them and shows nothing when a second
+instance ran the job. Polling reads the same persisted state the API does, so the
+dashboard is correct regardless of which instance did the work.
+
+### Where data comes from
+
+`IReportDataSource` is separate from `IDocumentGenerator` on purpose: one answers
+"what data", the other "what file". Collapsing them is what makes a generator
+impossible to reuse, because every new data shape then needs a new generation
+method rather than a new query.
+
+`ReportDataSet` carries column names alongside rows, so the writer handles any
+shape of tabular data and changing the query does not touch the writer. Two
+implementations: synthetic (deterministic, the default, no database) and SQL
+Server.
 
 ### Four decisions worth explaining
 
@@ -141,36 +170,44 @@ has no Office dependency and no COM lifetime to manage.
 
 ## Running it
 
-No database required. The API starts with the in-memory store.
+No database required. The API starts with the in-memory store and synthetic data.
 
 ```bash
 dotnet restore
 dotnet run --project TaskQueue.Api
 ```
 
-Then open `/swagger`, or:
+Open the URL it prints. The dashboard is at `/`, the submit form at `/new`, the
+API explorer at `/swagger`.
+
+From the command line instead:
 
 ```bash
-curl -X POST https://localhost:7xxx/api/reports \
+curl -X POST http://localhost:5221/api/reports \
   -H "Content-Type: application/json" \
   -d '{"reportName":"Quarterly Sales","requestedBy":"me","rowsPerSection":500,
        "sections":["North","South","East","West"]}'
-
-curl https://localhost:7xxx/api/reports/{jobId}
 ```
 
-The POST returns straight away. Poll the second URL and watch the state move
-`Queued` → `Processing` → `Completed`, with `outputPath` pointing at the `.xlsx`.
+```json
+{ "jobId": "57663b77-...", "state": "Queued", "outputPath": null }
+```
+
+The POST returns immediately. Poll `/api/reports/{jobId}` and the state becomes
+`Completed`, with `outputPath` pointing at the `.xlsx`.
 
 ### With SQL Server
 
 ```bash
 sqlcmd -S (localdb)\MSSQLLocalDB -i db/schema.sql
+
 dotnet user-secrets set "ConnectionStrings:JobLog" "<connection string>" --project TaskQueue.Api
+dotnet user-secrets set "ConnectionStrings:Reporting" "<connection string>" --project TaskQueue.Api
 ```
 
 Set through user secrets, never in `appsettings.json`. The committed config holds
-structure only, no values.
+structure only, no values. `JobLog` switches job state to SQL; `Reporting`
+switches the data source. They are independent — either, both, or neither.
 
 ### Configuration
 
@@ -180,7 +217,8 @@ structure only, no values.
 | `StalledJobMonitor:SweepInterval` | 00:03:00 | how often to sweep |
 | `StalledJobMonitor:StalledAfter` | 00:15:00 | must exceed the slowest legitimate report |
 | `Documents:OutputDirectory` | temp path | where workbooks are written |
-| `ConnectionStrings:JobLog` | unset | unset means in-memory |
+| `ConnectionStrings:JobLog` | unset | unset means in-memory job state |
+| `ConnectionStrings:Reporting` | unset | unset means synthetic data |
 
 ---
 

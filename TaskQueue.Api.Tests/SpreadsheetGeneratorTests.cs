@@ -3,6 +3,7 @@ using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using TaskQueue.Api.Contracts;
+using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
 
 namespace TaskQueue.Api.Tests;
@@ -20,6 +21,7 @@ public sealed class SpreadsheetGeneratorTests : IDisposable
         Path.GetTempPath(), "taskqueue-tests", Guid.NewGuid().ToString("N"));
 
     private SpreadsheetGenerator CreateGenerator() => new(
+        new SyntheticReportDataSource(),
         Options.Create(new DocumentOptions { OutputDirectory = _output }),
         NullLogger<SpreadsheetGenerator>.Instance);
 

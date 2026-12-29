@@ -1,0 +1,142 @@
+@page "/new"
+@rendermode InteractiveServer
+@inject IBackgroundTaskQueue Queue
+@inject IJobRepository Jobs
+@inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Navigation
+@using TaskQueue.Api.Documents
+@using TaskQueue.Api.Jobs
+@using TaskQueue.Api.Queueing
+
+<h2>Queue a report</h2>
+
+<EditForm Model="_model" OnValidSubmit="SubmitAsync" FormName="new-report">
+    <DataAnnotationsValidator />
+
+    <label>
+        Report name
+        <InputText @bind-Value="_model.ReportName" />
+    </label>
+
+    <label>
+        Requested by
+        <InputText @bind-Value="_model.RequestedBy" />
+    </label>
+
+    <label>
+        Sections, one per line
+        <InputTextArea @bind-Value="_sectionsText" rows="5" />
+    </label>
+
+    <label>
+        Rows per section
+        <InputNumber @bind-Value="_model.RowsPerSection" />
+    </label>
+
+    <ValidationSummary />
+
+    <button type="submit" disabled="@_submitting">
+        @(_submitting ? "Queueing..." : "Queue it")
+    </button>
+</EditForm>
+
+@if (_error is not null)
+{
+    <p class="error">@_error</p>
+}
+
+@code {
+    private sealed class FormModel
+    {
+        [Required, StringLength(80, MinimumLength = 3)]
+        public string ReportName { get; set; } = "Quarterly Sales";
+
+        [Required, StringLength(60)]
+        public string RequestedBy { get; set; } = "dashboard";
+
+        [Range(1, 50_000)]
+        public int RowsPerSection { get; set; } = 500;
+    }
+
+    private readonly FormModel _model = new();
+    private string _sectionsText = "North\nSouth\nEast\nWest";
+    private bool _submitting;
+    private string? _error;
+
+    private async Task SubmitAsync()
+    {
+        var sections = _sectionsText
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        if (sections.Count == 0)
+        {
+            _error = "At least one section is required.";
+            return;
+        }
+
+        _submitting = true;
+        _error = null;
+
+        try
+        {
+            var request = new ReportRequest
+            {
+                ReportName = _model.ReportName,
+                RequestedBy = _model.RequestedBy,
+                RowsPerSection = _model.RowsPerSection,
+                Sections = sections
+            };
+
+            var jobId = Guid.NewGuid();
+
+            await Jobs.CreateAsync(new JobRecord
+            {
+                JobId = jobId,
+                ReportName = request.ReportName,
+                RequestedBy = request.RequestedBy,
+                State = JobState.Queued,
+                CreatedOnUtc = DateTime.UtcNow
+            });
+
+            await Queue.EnqueueAsync(token => RunAsync(jobId, request, token));
+
+            Navigation.NavigateTo("/");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    // Same scoping rule as the controller: the work item outlives this component's
+    // scope, so it resolves its own services rather than capturing the injected
+    // ones. A Blazor circuit can also be torn down by the user closing the tab,
+    // which would dispose them mid-job.
+    private async Task RunAsync(Guid jobId, ReportRequest request, CancellationToken cancellationToken)
+    {
+        using var scope = ScopeFactory.CreateScope();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
+        var generator = scope.ServiceProvider.GetRequiredService<IDocumentGenerator>();
+
+        try
+        {
+            await jobs.MarkProcessingAsync(jobId, DateTime.UtcNow, cancellationToken);
+            var path = await generator.GenerateAsync(request, jobId, cancellationToken);
+            await jobs.MarkCompletedAsync(jobId, DateTime.UtcNow, path, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await jobs.MarkFailedAsync(jobId, DateTime.UtcNow, ex.Message, CancellationToken.None);
+            throw;
+        }
+    }
+}

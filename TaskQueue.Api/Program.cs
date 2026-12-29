@@ -1,12 +1,25 @@
+using System.Text.Json.Serialization;
+using TaskQueue.Api.Components;
+using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
 using TaskQueue.Api.Jobs;
 using TaskQueue.Api.Queueing;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllers();
+builder.Services
+    .AddControllers()
+    // States serialize as "Queued" / "Completed" rather than 0 / 2. A numeric
+    // enum in a public payload forces every client to keep a copy of the
+    // ordering, and reordering the enum then breaks them silently.
+    .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+
+// Blazor Server for the dashboard. It reads the same repository the API writes to,
+// rather than calling the API over HTTP, so there is no second source of truth.
+builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 builder.Services.Configure<DocumentOptions>(builder.Configuration.GetSection("Documents"));
 builder.Services.Configure<StalledJobMonitorOptions>(builder.Configuration.GetSection("StalledJobMonitor"));
@@ -18,11 +31,11 @@ builder.Services.AddSingleton(TimeProvider.System);
 var queueCapacity = builder.Configuration.GetValue("Queue:Capacity", 100);
 builder.Services.AddSingleton<IBackgroundTaskQueue>(_ => new BackgroundTaskQueue(queueCapacity));
 
-// No connection string configured means the in-memory store, so `dotnet run`
-// works on a clean machine with no database. State is lost on restart, which is
-// the honest trade and the reason the SQL implementation exists.
-var connectionString = builder.Configuration.GetConnectionString("JobLog");
-if (string.IsNullOrWhiteSpace(connectionString))
+// No connection string configured means the in-memory store, so `dotnet run` works
+// on a clean machine. State is lost on restart, which is the honest trade and the
+// reason the SQL implementation exists.
+var jobLogConnection = builder.Configuration.GetConnectionString("JobLog");
+if (string.IsNullOrWhiteSpace(jobLogConnection))
 {
     // Singleton: the dictionary IS the store. Scoped would discard it per request.
     builder.Services.AddSingleton<IJobRepository, InMemoryJobRepository>();
@@ -31,7 +44,18 @@ else
 {
     // Scoped: one connection per unit of work, which is why the worker and the
     // monitor each open their own scope rather than sharing one.
-    builder.Services.AddScoped<IJobRepository>(_ => new SqlJobRepository(connectionString));
+    builder.Services.AddScoped<IJobRepository>(_ => new SqlJobRepository(jobLogConnection));
+}
+
+// Where report rows come from, independent of how the workbook is written.
+var reportingConnection = builder.Configuration.GetConnectionString("Reporting");
+if (string.IsNullOrWhiteSpace(reportingConnection))
+{
+    builder.Services.AddScoped<IReportDataSource, SyntheticReportDataSource>();
+}
+else
+{
+    builder.Services.AddScoped<IReportDataSource>(_ => new SqlReportDataSource(reportingConnection));
 }
 
 builder.Services.AddScoped<IDocumentGenerator, SpreadsheetGenerator>();
@@ -47,13 +71,18 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+app.UseStaticFiles();
+app.UseAntiforgery();
+
 app.MapControllers();
+app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 
 app.MapGet("/health", (IBackgroundTaskQueue queue, IConfiguration config) => Results.Ok(new
 {
     status = "ok",
     queueDepth = queue.Depth,
-    store = string.IsNullOrWhiteSpace(config.GetConnectionString("JobLog")) ? "in-memory" : "sql-server"
+    jobStore = string.IsNullOrWhiteSpace(config.GetConnectionString("JobLog")) ? "in-memory" : "sql-server",
+    dataSource = string.IsNullOrWhiteSpace(config.GetConnectionString("Reporting")) ? "synthetic" : "sql-server"
 }));
 
 app.Run();

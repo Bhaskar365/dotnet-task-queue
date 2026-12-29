@@ -1,0 +1,118 @@
+:root {
+    --bg: #ffffff;
+    --fg: #1b1b1b;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #1f6feb;
+}
+
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: var(--fg);
+    background: var(--bg);
+}
+
+header {
+    border-bottom: 1px solid var(--line);
+    padding: 1rem 1.5rem;
+}
+
+header h1 {
+    margin: 0 0 .5rem;
+    font-size: 1.15rem;
+    font-weight: 600;
+}
+
+nav a {
+    color: var(--muted);
+    text-decoration: none;
+    margin-right: 1.25rem;
+    font-size: .9rem;
+}
+
+nav a:hover { color: var(--accent); }
+nav a.active { color: var(--fg); font-weight: 600; }
+
+main { padding: 1.5rem; max-width: 1100px; }
+
+h2 { font-size: 1rem; font-weight: 600; margin: 0 0 1rem; }
+
+.meta { color: var(--muted); font-size: .85rem; margin: 0 0 1rem; }
+.empty { color: var(--muted); }
+
+table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+
+th {
+    text-align: left;
+    font-weight: 600;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+    padding: .5rem .75rem;
+    font-size: .8rem;
+    text-transform: uppercase;
+    letter-spacing: .03em;
+}
+
+td {
+    padding: .5rem .75rem;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+}
+
+.path { font-family: ui-monospace, Consolas, monospace; font-size: .8rem; color: var(--muted); word-break: break-all; }
+
+.state {
+    display: inline-block;
+    padding: .1rem .5rem;
+    border-radius: 999px;
+    font-size: .75rem;
+    font-weight: 600;
+    border: 1px solid var(--line);
+}
+
+.state.queued     { color: #6b7280; }
+.state.processing { color: #92400e; border-color: #fcd34d; background: #fffbeb; }
+.state.completed  { color: #065f46; border-color: #6ee7b7; background: #ecfdf5; }
+.state.failed     { color: #991b1b; border-color: #fca5a5; background: #fef2f2; }
+.state.stalled    { color: #5b21b6; border-color: #c4b5fd; background: #f5f3ff; }
+
+.error { color: #991b1b; }
+
+form label {
+    display: block;
+    margin-bottom: 1rem;
+    font-size: .85rem;
+    color: var(--muted);
+}
+
+form input, form textarea {
+    display: block;
+    width: 100%;
+    max-width: 420px;
+    margin-top: .25rem;
+    padding: .45rem .6rem;
+    font: inherit;
+    color: var(--fg);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+}
+
+form textarea { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; }
+
+button {
+    padding: .45rem 1rem;
+    font: inherit;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    border: 0;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+button:disabled { opacity: .55; cursor: default; }
+
+.validation-message { color: #991b1b; font-size: .8rem; }

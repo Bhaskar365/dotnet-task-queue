@@ -1,0 +1,126 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject IJobRepository Jobs
+@inject IBackgroundTaskQueue Queue
+@using TaskQueue.Api.Jobs
+@using TaskQueue.Api.Queueing
+
+@*
+    Polls the repository on a timer rather than pushing updates.
+
+    A push would need the worker to notify the UI, which couples the two and means
+    a second instance shows nothing. Polling reads the same persisted state the API
+    does, so the dashboard is correct regardless of which instance ran the job.
+    At two seconds the cost is a trivial query and the staleness is invisible.
+*@
+
+<h2>Jobs</h2>
+
+<p class="meta">
+    Queue depth: <strong>@_queueDepth</strong> &middot;
+    Showing @_jobs.Count job(s) &middot;
+    Refreshed @_lastRefresh.ToString("HH:mm:ss")
+</p>
+
+@if (_jobs.Count == 0)
+{
+    <p class="empty">
+        Nothing yet. <a href="new">Queue a report</a> and watch it move through
+        Queued, Processing and Completed.
+    </p>
+}
+else
+{
+    <table>
+        <thead>
+            <tr>
+                <th>State</th>
+                <th>Report</th>
+                <th>Requested by</th>
+                <th>Created (UTC)</th>
+                <th>Duration</th>
+                <th>Output</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var job in _jobs)
+            {
+                <tr>
+                    <td><span class="state @job.State.ToString().ToLowerInvariant()">@job.State</span></td>
+                    <td>@job.ReportName</td>
+                    <td>@job.RequestedBy</td>
+                    <td>@job.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                    <td>@Duration(job)</td>
+                    <td class="path">
+                        @if (job.Error is not null)
+                        {
+                            <span class="error">@job.Error</span>
+                        }
+                        else
+                        {
+                            @(job.OutputPath ?? "-")
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private readonly List<JobRecord> _jobs = [];
+    private PeriodicTimer? _timer;
+    private int _queueDepth;
+    private DateTime _lastRefresh;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+
+        // Not awaited: this loop runs for the lifetime of the component and
+        // awaiting it here would never return control to the renderer.
+        _ = PollAsync();
+    }
+
+    private async Task PollAsync()
+    {
+        try
+        {
+            while (_timer is not null && await _timer.WaitForNextTickAsync())
+            {
+                await RefreshAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Component disposed; expected.
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        var jobs = await Jobs.ListAsync(limit: 50);
+
+        _jobs.Clear();
+        _jobs.AddRange(jobs);
+        _queueDepth = Queue.Depth;
+        _lastRefresh = DateTime.UtcNow;
+    }
+
+    private static string Duration(JobRecord job)
+    {
+        if (job.StartedOnUtc is null)
+        {
+            return "-";
+        }
+
+        var end = job.CompletedOnUtc ?? DateTime.UtcNow;
+        return $"{(end - job.StartedOnUtc.Value).TotalSeconds:N1}s";
+    }
+
+    public void Dispose() => _timer?.Dispose();
+}

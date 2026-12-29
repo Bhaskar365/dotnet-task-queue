@@ -4,6 +4,7 @@ using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.Extensions.Options;
 using TaskQueue.Api.Contracts;
+using TaskQueue.Api.Data;
 
 namespace TaskQueue.Api.Documents;
 
@@ -16,22 +17,28 @@ public sealed class DocumentOptions
 /// <summary>
 /// Writes an .xlsx with one worksheet per requested section, using the OpenXML SDK.
 ///
+/// Knows nothing about what the data means. It asks <see cref="IReportDataSource"/>
+/// for a section and writes whatever columns come back, which is why a new report
+/// shape needs a new query rather than a new generation method.
+///
 /// The SDK is used rather than Office Interop deliberately. Interop drives a real
 /// Office installation over COM: it needs Office licensed on the server, is not
 /// supported by Microsoft for server-side automation, is not thread-safe, and
 /// leaks processes when a caller dies mid-document. OpenXML writes the file format
-/// directly, so it has no Office dependency and no COM lifetime to manage.
+/// directly, so there is no Office dependency and no COM lifetime to manage.
 /// </summary>
 public sealed class SpreadsheetGenerator : IDocumentGenerator
 {
-    private static readonly string[] Columns = ["Period", "Region", "Units", "Revenue", "Margin"];
-    private static readonly string[] Regions = ["North", "South", "East", "West", "Central"];
-
+    private readonly IReportDataSource _dataSource;
     private readonly DocumentOptions _options;
     private readonly ILogger<SpreadsheetGenerator> _logger;
 
-    public SpreadsheetGenerator(IOptions<DocumentOptions> options, ILogger<SpreadsheetGenerator> logger)
+    public SpreadsheetGenerator(
+        IReportDataSource dataSource,
+        IOptions<DocumentOptions> options,
+        ILogger<SpreadsheetGenerator> logger)
     {
+        _dataSource = dataSource;
         _options = options.Value;
         _logger = logger;
     }
@@ -43,8 +50,9 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
     {
         Directory.CreateDirectory(_options.OutputDirectory);
 
-        var fileName = $"{Slug(request.ReportName)}-{jobId:N}.xlsx";
-        var path = Path.Combine(_options.OutputDirectory, fileName);
+        var path = Path.Combine(
+            _options.OutputDirectory,
+            $"{Slug(request.ReportName)}-{jobId:N}.xlsx");
 
         using (var document = SpreadsheetDocument.Create(path, SpreadsheetDocumentType.Workbook))
         {
@@ -61,8 +69,12 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
                 // disk is never a half-written workbook.
                 cancellationToken.ThrowIfCancellationRequested();
 
+                var dataSet = await _dataSource
+                    .GetSectionAsync(section, request.RowsPerSection, cancellationToken)
+                    .ConfigureAwait(false);
+
                 var worksheetPart = workbookPart.AddNewPart<WorksheetPart>();
-                worksheetPart.Worksheet = new Worksheet(BuildSheetData(section, request.RowsPerSection));
+                worksheetPart.Worksheet = new Worksheet(BuildSheetData(dataSet));
 
                 sheets.Append(new Sheet
                 {
@@ -72,60 +84,62 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
                 });
 
                 _logger.LogDebug("Job {JobId}: wrote section {Section} ({Rows} rows)",
-                    jobId, section, request.RowsPerSection);
+                    jobId, section, dataSet.Rows.Count);
 
                 sheetId++;
-
-                // Stands in for the per-section cost of a real template pipeline -
-                // opening a template, writing chart series, recalculating. Without
-                // it the queue would look like theatre: nothing worth deferring.
-                await Task.Delay(TimeSpan.FromMilliseconds(120), cancellationToken).ConfigureAwait(false);
             }
 
             workbookPart.Workbook.Save();
         }
 
-        _logger.LogInformation("Job {JobId}: generated {Path} ({Sections} sections)",
+        _logger.LogInformation("Job {JobId}: generated {Path} ({Sections} section(s))",
             jobId, path, request.Sections.Count);
 
         return path;
     }
 
-    private static SheetData BuildSheetData(string section, int rows)
+    private static SheetData BuildSheetData(ReportDataSet dataSet)
     {
         var data = new SheetData();
 
         var header = new Row { RowIndex = 1 };
-        for (var c = 0; c < Columns.Length; c++)
+        for (var c = 0; c < dataSet.Columns.Count; c++)
         {
-            header.Append(TextCell(Reference(c, 1), Columns[c]));
+            header.Append(TextCell(Reference(c, 1), dataSet.Columns[c]));
         }
         data.Append(header);
 
-        // Deterministic per section, so the same request produces the same file and
-        // a test can assert on content without tolerating randomness.
-        var random = new Random(section.GetHashCode(StringComparison.Ordinal));
-
-        for (var r = 0; r < rows; r++)
+        for (var r = 0; r < dataSet.Rows.Count; r++)
         {
             var rowIndex = (uint)(r + 2);
             var row = new Row { RowIndex = rowIndex };
+            var values = dataSet.Rows[r];
 
-            var units = random.Next(50, 5_000);
-            var revenue = Math.Round(units * (random.NextDouble() * 40 + 10), 2);
-            var margin = Math.Round(random.NextDouble() * 0.4 + 0.05, 4);
-
-            row.Append(TextCell(Reference(0, rowIndex), $"2026-{(r % 12) + 1:D2}"));
-            row.Append(TextCell(Reference(1, rowIndex), Regions[r % Regions.Length]));
-            row.Append(NumberCell(Reference(2, rowIndex), units));
-            row.Append(NumberCell(Reference(3, rowIndex), revenue));
-            row.Append(NumberCell(Reference(4, rowIndex), margin));
+            for (var c = 0; c < values.Count; c++)
+            {
+                row.Append(ValueCell(Reference(c, rowIndex), values[c]));
+            }
 
             data.Append(row);
         }
 
         return data;
     }
+
+    /// <summary>
+    /// Numbers are written as numbers so Excel can total them; everything else
+    /// becomes an inline string. A number written as text is the commonest
+    /// complaint about generated spreadsheets.
+    /// </summary>
+    private static Cell ValueCell(string reference, object? value) => value switch
+    {
+        null => TextCell(reference, string.Empty),
+        int or long or short or byte or decimal or double or float
+            => NumberCell(reference, Convert.ToDouble(value, CultureInfo.InvariantCulture)),
+        DateTime dt => TextCell(reference, dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+        bool b => TextCell(reference, b ? "TRUE" : "FALSE"),
+        _ => TextCell(reference, value.ToString() ?? string.Empty)
+    };
 
     private static Cell TextCell(string reference, string value) => new()
     {
