@@ -6,7 +6,7 @@ status instead of holding a connection open.
 
 .NET 8 · bounded `System.Threading.Channels` · hosted `BackgroundService` workers ·
 OpenXML SDK, spreadsheet and template-driven presentation pipelines ·
-SQL Server or in-memory job state · Blazor dashboard · 50 tests
+SQL Server or in-memory job state · Blazor dashboard · 64 tests
 
 ---
 
@@ -107,7 +107,7 @@ intermediates deleted
 
 **Shapes are located by name, and that is the point.** Every shape in a `.pptx`
 carries a name in `NonVisualDrawingProperties.Name`. This looks placeholders up by
-name — `ph-title`, `ph-subtitle`, `ph-body` — and writes into them.
+name — `ph-title`, `ph-subtitle`, `ph-table` — and writes into them.
 
 The alternative, which systems like this usually grow into, is computing layout in
 code: walking to a slide by index, reaching a shape by position, setting `Offset`
@@ -119,6 +119,14 @@ of hardcoded coordinates.
 Name-based lookup inverts it. Layout belongs to the template, where a designer can
 change it without a deployment, and one generator serves every template honouring
 the naming contract.
+
+`ph-table` works slightly differently from the two text placeholders. The generator
+reads its position and size, deletes it, and puts a real PowerPoint table — `a:tbl`
+inside a `GraphicFrame` — in exactly that space. So the table is a table that a
+reader can select, sort and restyle, while the template still decides where it sits
+and how large it is. The first attempt wrote pipe-delimited text into the shape
+instead; that renders as ragged columns, because a proportional font gives `|` no
+fixed width, and no structural assertion would have flagged it.
 
 **The template is authored in code, not committed as a `.pptx`.** A binary template
 cannot be reviewed in a diff, so nobody notices when branding or client content
@@ -273,9 +281,12 @@ switches the data source. They are independent — either, both, or neither.
 | `StalledJobMonitor:SweepInterval` | 00:03:00 | how often to sweep |
 | `StalledJobMonitor:StalledAfter` | 00:15:00 | must exceed the slowest legitimate report |
 | `Documents:OutputDirectory` | temp path | where output is written |
-| `Documents:Format` | `Spreadsheet` | or `Presentation` |
+| `Templates:WorkingDirectory` | temp path | where intermediate decks are built |
 | `ConnectionStrings:JobLog` | unset | unset means in-memory job state |
 | `ConnectionStrings:Reporting` | unset | unset means synthetic data |
+
+Output format is not configuration. It is `outputFormat` on the request, because one
+deployment serves both formats and the caller is the one who knows which it wants.
 
 ---
 
@@ -285,7 +296,7 @@ switches the data source. They are independent — either, both, or neither.
 dotnet test
 ```
 
-50 tests, no database and no network required.
+64 tests, no database and no network required.
 
 | file | covers |
 |:--|:--|
@@ -296,18 +307,34 @@ dotnet test
 | `SpreadsheetGeneratorTests` | the file opens, one sheet per section, duplicate and over-long names, forbidden characters, cancellation |
 | `GeneratedTemplateSourceTests` | schema validation, every placeholder name present, a separate copy per call |
 | `PresentationGeneratorTests` | schema validation, one slide per section, unique slide ids, placeholders actually filled, intermediates cleaned up |
+| `DocumentGeneratorSelectorTests` | each format resolves to its generator, an unmapped format throws rather than falling back |
+| `PackageIntegrityTests` | relationships resolve both ways, one layout and one master survive a merge, the table has the expected columns and rows, no placeholder text remains |
 
 The document tests write real files to a temp directory and delete it afterwards.
 They assert each package's shape and validate it against the OpenXML schema, and
 nothing about formatting — asserting on styling is brittle and tells you nothing a
 reader of the file would not see immediately.
 
-Two of them are worth singling out. `Passes_openxml_schema_validation` exists
-because OpenXML will happily write a package that PowerPoint then refuses to open;
-a slide master without a theme is the classic example, and only the SDK validator
-catches it. `Fills_the_named_placeholders` asserts that `{{title}}` is *gone* —
-if a shape lookup silently misses, the deck still opens and still looks plausible,
-it just says `{{title}}`.
+Three of them are worth singling out.
+
+`Passes_openxml_schema_validation` exists because OpenXML will happily write a
+package that PowerPoint then refuses to open; a slide master without a theme is the
+classic example, and the SDK validator catches it where no assertion about the
+object model would.
+
+`Relationships_resolve_in_both_directions` exists because the schema validator is
+not enough, which this repository learned the hard way. The schema describes the XML
+*inside* each part. It says nothing about the relationships *between* parts, so a
+package can be fully schema-valid and still structurally broken. The real defect:
+`masterPart.AddNewPart<SlideLayoutPart>()` creates master → layout but not its
+reverse, which left `ppt/slideLayouts/_rels/` empty and the layout orphaned.
+Validation passed, every structural assertion passed, and PowerPoint offered to
+repair the file on open. Schema validity and package integrity are separate
+properties and need separate tests.
+
+`Fills_the_named_placeholders` asserts that `{{title}}` is *gone* — if a shape
+lookup silently misses, the deck still opens and still looks plausible, it just says
+`{{title}}`.
 
 ---
 
@@ -327,19 +354,11 @@ an unawaited `Task.Run`.
 **No authentication.** `RequestedBy` is taken from the request body and trusted.
 Real deployments would take it from the authenticated principal.
 
-**Merging duplicates slide layouts.** `AddPart` deep-copies each slide's subtree,
-which includes its layout, so a four-section deck carries four near-identical
-layout parts rather than sharing one. Measured: 461 bytes each, so it is bloat
-rather than a fault, and the package validates and opens. Deduplicating means
-remapping every slide's layout relationship after the merge and deleting the
-copies — worth doing against real templates carrying images and fonts, where it
-compounds, and not worth the risk here.
-
-**No chart injection.** The presentation pipeline fills text placeholders. A chart
-in a `.pptx` holds both an embedded workbook and a cached copy of its values, and
-both must be written or the chart renders stale numbers while the spreadsheet
-behind it is correct. That is the deepest part of this kind of pipeline and is not
-implemented here.
+**No chart injection.** The presentation pipeline fills text placeholders and builds
+tables, but it does not create charts. A chart in a `.pptx` holds both an embedded
+workbook and a cached copy of its values, and both must be written or the chart
+renders stale numbers while the spreadsheet behind it is correct. That is the
+deepest part of this kind of pipeline and is not implemented here.
 
 **Synthetic data.** The default data source writes deterministic sample rows rather
 than reading a real system, so the repository demonstrates the pipeline rather than
