@@ -20,8 +20,13 @@ public sealed class PresentationGeneratorTests : IDisposable
     private readonly string _output = Path.Combine(
         Path.GetTempPath(), "taskqueue-ppt-tests", Guid.NewGuid().ToString("N"));
 
+    private readonly string _templates = Path.Combine(
+        Path.GetTempPath(), "taskqueue-ppt-tests-tpl", Guid.NewGuid().ToString("N"));
+
     private PresentationGenerator CreateGenerator() => new(
-        new GeneratedTemplateSource(NullLogger<GeneratedTemplateSource>.Instance),
+        new GeneratedTemplateSource(
+            Options.Create(new TemplateOptions { WorkingDirectory = _templates }),
+            NullLogger<GeneratedTemplateSource>.Instance),
         new SyntheticReportDataSource(),
         new DeckMerger(NullLogger<DeckMerger>.Instance),
         Options.Create(new DocumentOptions { OutputDirectory = _output }),
@@ -137,17 +142,22 @@ public sealed class PresentationGeneratorTests : IDisposable
     /// <summary>
     /// Intermediates are scratch. Leaving them behind fills the disk one job at a
     /// time, which only shows up months later.
+    ///
+    /// Counts only this instance's template directory. An earlier version counted
+    /// the shared system temp folder, which made it fail as soon as another test
+    /// class generated templates in parallel.
     /// </summary>
     [Fact]
     public async Task Cleans_up_the_intermediate_decks()
     {
-        var before = Directory.GetFiles(Path.GetTempPath(), "template-*.pptx").Length;
-
         await CreateGenerator().GenerateAsync(
             Request("North", "South", "East"), Guid.NewGuid());
 
-        var after = Directory.GetFiles(Path.GetTempPath(), "template-*.pptx").Length;
-        Assert.Equal(before, after);
+        var leftovers = Directory.Exists(_templates)
+            ? Directory.GetFiles(_templates, "template-*.pptx")
+            : [];
+
+        Assert.Empty(leftovers);
     }
 
     [Fact]

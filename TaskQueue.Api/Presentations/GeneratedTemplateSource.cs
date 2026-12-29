@@ -1,9 +1,20 @@
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
+using Microsoft.Extensions.Options;
 using A = DocumentFormat.OpenXml.Drawing;
 using P = DocumentFormat.OpenXml.Presentation;
 
 namespace TaskQueue.Api.Presentations;
+
+public sealed class TemplateOptions
+{
+    /// <summary>
+    /// Where working copies are written. Configurable rather than hardcoded to the
+    /// system temp folder so that concurrent consumers - including parallel tests -
+    /// do not share a directory and interfere with each other's cleanup.
+    /// </summary>
+    public string WorkingDirectory { get; set; } = Path.Combine(Path.GetTempPath(), "taskqueue-templates");
+}
 
 /// <summary>
 /// Authors a neutral template at runtime instead of shipping a .pptx.
@@ -23,19 +34,33 @@ public sealed class GeneratedTemplateSource : ITemplateSource
     /// <summary>Shape names the generator looks for. The contract between template and code.</summary>
     public const string TitleShape = "ph-title";
     public const string SubtitleShape = "ph-subtitle";
-    public const string BodyShape = "ph-body";
+
+    /// <summary>
+    /// Marks where the data table goes. The generator reads this shape's position
+    /// and size, removes it, and puts a real PowerPoint table in its place, so the
+    /// template still owns the layout.
+    /// </summary>
+    public const string TableShape = "ph-table";
 
     // 16:9 at 914400 EMU per inch.
     private const long SlideWidth = 12192000;
     private const long SlideHeight = 6858000;
 
+    private readonly TemplateOptions _options;
     private readonly ILogger<GeneratedTemplateSource> _logger;
 
-    public GeneratedTemplateSource(ILogger<GeneratedTemplateSource> logger) => _logger = logger;
+    public GeneratedTemplateSource(
+        IOptions<TemplateOptions> options,
+        ILogger<GeneratedTemplateSource> logger)
+    {
+        _options = options.Value;
+        _logger = logger;
+    }
 
     public Task<string> CreateWorkingCopyAsync(CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"template-{Guid.NewGuid():N}.pptx");
+        Directory.CreateDirectory(_options.WorkingDirectory);
+        var path = Path.Combine(_options.WorkingDirectory, $"template-{Guid.NewGuid():N}.pptx");
 
         using (var document = PresentationDocument.Create(path, PresentationDocumentType.Presentation))
         {
@@ -103,6 +128,12 @@ public sealed class GeneratedTemplateSource : ITemplateSource
                 RelationshipId = masterPart.GetIdOfPart(layoutPart)
             }));
 
+        // The reverse relationship, layout -> master. AddNewPart above creates only
+        // master -> layout. Without this the layout is an orphan: the package still
+        // passes schema validation, because the schema describes XML rather than
+        // relationship completeness, and PowerPoint shows a repair prompt on open.
+        layoutPart.AddPart(masterPart);
+
         // A master without a theme produces a file PowerPoint refuses to open.
         var themePart = masterPart.AddNewPart<ThemePart>();
         themePart.Theme = MinimalTheme();
@@ -124,7 +155,7 @@ public sealed class GeneratedTemplateSource : ITemplateSource
         tree.Append(TextPlaceholder(3U, SubtitleShape, "{{subtitle}}",
             x: 838200, y: 1600200, cx: 10515600, cy: 609600, fontSize: 1600, bold: false));
 
-        tree.Append(TextPlaceholder(4U, BodyShape, "{{body}}",
+        tree.Append(TextPlaceholder(4U, TableShape, "{{table}}",
             x: 838200, y: 2286000, cx: 10515600, cy: 3657600, fontSize: 1200, bold: false));
 
         slidePart.Slide = new P.Slide(new P.CommonSlideData(tree), new P.ColorMapOverride(new A.MasterColorMapping()));

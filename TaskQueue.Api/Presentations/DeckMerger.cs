@@ -63,6 +63,11 @@ public sealed class DeckMerger : IDeckMerger
         var slideIdList = presentationPart.Presentation.SlideIdList
             ?? throw new InvalidOperationException("Destination has no slide id list.");
 
+        // The base deck's layout. Every copied slide is re-pointed at it, because
+        // all decks come from the same template and therefore share a layout.
+        var baseLayout = presentationPart.SlideParts.First().SlideLayoutPart
+            ?? throw new InvalidOperationException("Base deck has no slide layout.");
+
         // Slide ids must be unique and are conventionally >= 256. Continuing from
         // the highest existing id avoids colliding with the base deck's slides.
         var nextId = slideIdList.ChildElements
@@ -88,6 +93,14 @@ public sealed class DeckMerger : IDeckMerger
             {
                 var copied = presentationPart.AddPart(sourceSlide);
 
+                // AddPart deep-copies the slide's whole subtree: its layout, that
+                // layout's master, and the master's theme. Left alone, a five-section
+                // merge produces five masters and five themes, which PowerPoint shows
+                // as five near-identical entries in the slide master view.
+                //
+                // Re-point the copy at the base layout and drop the duplicates.
+                RedirectToBaseLayout(copied, baseLayout);
+
                 slideIdList.Append(new P.SlideId
                 {
                     Id = nextId++,
@@ -100,6 +113,34 @@ public sealed class DeckMerger : IDeckMerger
 
         _logger.LogDebug("Merged {Count} deck(s) into {Path}", sourceDecks.Count, destinationPath);
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Point a freshly copied slide at the destination's existing layout and remove
+    /// the layout, master and theme that came with it.
+    ///
+    /// The old relationship is dropped before the new one is added, because a slide
+    /// holds a single layout relationship and <see cref="SlidePart.SlideLayoutPart"/>
+    /// returns only the first. Adding first would leave two, and the one to delete
+    /// would no longer be the one that accessor resolves to. Nothing is written to
+    /// disk between the two calls - the package is saved on dispose - so the slide is
+    /// never persisted without a layout.
+    /// </summary>
+    private void RedirectToBaseLayout(SlidePart slide, SlideLayoutPart baseLayout)
+    {
+        var copiedLayout = slide.SlideLayoutPart;
+
+        if (copiedLayout is null || ReferenceEquals(copiedLayout, baseLayout))
+        {
+            return;
+        }
+
+        // The copied layout brought its own master, and that master its own theme.
+        // Deleting the layout cascades to both, because nothing else references them.
+        slide.DeletePart(copiedLayout);
+        slide.AddPart(baseLayout);
+
+        _logger.LogTrace("Re-pointed a merged slide at the base layout");
     }
 
     /// <summary>

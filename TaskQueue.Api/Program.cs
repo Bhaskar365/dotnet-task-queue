@@ -23,6 +23,7 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 builder.Services.Configure<DocumentOptions>(builder.Configuration.GetSection("Documents"));
+builder.Services.Configure<TemplateOptions>(builder.Configuration.GetSection("Templates"));
 builder.Services.Configure<StalledJobMonitorOptions>(builder.Configuration.GetSection("StalledJobMonitor"));
 
 // Injected rather than calling DateTime.UtcNow directly, so the stalled-job rule

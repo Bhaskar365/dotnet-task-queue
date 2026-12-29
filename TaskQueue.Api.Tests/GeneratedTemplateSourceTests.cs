@@ -1,6 +1,7 @@
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using TaskQueue.Api.Presentations;
 using P = DocumentFormat.OpenXml.Presentation;
 
@@ -14,7 +15,10 @@ namespace TaskQueue.Api.Tests;
 public sealed class GeneratedTemplateSourceTests
 {
     private static GeneratedTemplateSource CreateSource()
-        => new(NullLogger<GeneratedTemplateSource>.Instance);
+        => new(Options.Create(new TemplateOptions
+        {
+            WorkingDirectory = Path.Combine(Path.GetTempPath(), "taskqueue-tpl-tests", Guid.NewGuid().ToString("N"))
+        }), NullLogger<GeneratedTemplateSource>.Instance);
 
     [Fact]
     public async Task Produces_a_file_that_opens_as_a_presentation()
@@ -67,7 +71,7 @@ public sealed class GeneratedTemplateSourceTests
     [Theory]
     [InlineData(GeneratedTemplateSource.TitleShape)]
     [InlineData(GeneratedTemplateSource.SubtitleShape)]
-    [InlineData(GeneratedTemplateSource.BodyShape)]
+    [InlineData(GeneratedTemplateSource.TableShape)]
     public async Task Contains_the_named_placeholder(string shapeName)
     {
         var path = await CreateSource().CreateWorkingCopyAsync();

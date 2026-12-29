@@ -34,6 +34,13 @@ namespace TaskQueue.Api.Presentations;
 /// </summary>
 public sealed class PresentationGenerator : IDocumentGenerator
 {
+    /// <summary>
+    /// A deck is a summary medium. Beyond this many rows a slide is unreadable and
+    /// the spreadsheet output is the right place for full detail, so the table is
+    /// capped and a note records what was omitted.
+    /// </summary>
+    private const int MaxTableRows = 12;
+
     private readonly ITemplateSource _templates;
     private readonly IReportDataSource _dataSource;
     private readonly IDeckMerger _merger;
@@ -117,31 +124,139 @@ public sealed class PresentationGenerator : IDocumentGenerator
         SetText(slidePart, GeneratedTemplateSource.TitleShape, request.ReportName);
         SetText(slidePart, GeneratedTemplateSource.SubtitleShape,
             $"{section} - {data.Rows.Count:N0} rows - generated {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC");
-        SetLines(slidePart, GeneratedTemplateSource.BodyShape, Summarise(data));
+        ReplaceWithTable(slidePart, GeneratedTemplateSource.TableShape, data);
 
         slidePart.Slide.Save();
         return deckPath;
     }
 
     /// <summary>
-    /// A compact summary rather than every row. A deck is a summary medium; the
-    /// spreadsheet generator is the one that emits full detail.
+    /// Swap the named placeholder for a real PowerPoint table at the same position.
+    ///
+    /// The earlier version wrote pipe-separated lines into a text box. It passed
+    /// schema validation and opened without complaint, and it looked like nothing
+    /// anyone would send to a colleague: columns cannot align in a text box because
+    /// the font is proportional. A table is the right element, and PowerPoint then
+    /// handles column widths, borders and row banding.
+    ///
+    /// Position and size come from the placeholder, so layout still belongs to the
+    /// template rather than to these coordinates.
     /// </summary>
-    private static IReadOnlyList<string> Summarise(ReportDataSet data)
+    private void ReplaceWithTable(SlidePart slidePart, string shapeName, ReportDataSet data)
     {
-        var lines = new List<string> { string.Join("   |   ", data.Columns) };
+        var placeholder = FindShape(slidePart, shapeName);
 
-        foreach (var row in data.Rows.Take(12))
+        if (placeholder is null)
         {
-            lines.Add(string.Join("   |   ", row.Select(Format)));
+            _logger.LogWarning("Placeholder {ShapeName} not found in template", shapeName);
+            return;
         }
 
-        if (data.Rows.Count > 12)
+        var transform = placeholder.ShapeProperties?.Transform2D;
+        var offset = transform?.Offset;
+        var extents = transform?.Extents;
+
+        var x = offset?.X?.Value ?? 838200L;
+        var y = offset?.Y?.Value ?? 2286000L;
+        var cx = extents?.Cx?.Value ?? 10515600L;
+        var cy = extents?.Cy?.Value ?? 3657600L;
+
+        var rows = data.Rows.Take(MaxTableRows).ToList();
+        var frame = BuildTableFrame(data.Columns, rows, x, y, cx, cy);
+
+        // Replace rather than hide: a leftover empty text box sits on top of the
+        // table and intercepts clicks in PowerPoint.
+        placeholder.Parent!.ReplaceChild(frame, placeholder);
+
+        if (data.Rows.Count > MaxTableRows)
         {
-            lines.Add($"... and {data.Rows.Count - 12:N0} further rows");
+            AppendNote(slidePart, x, y + cy, cx,
+                $"Showing {MaxTableRows:N0} of {data.Rows.Count:N0} rows. Full detail is in the spreadsheet output.");
+        }
+    }
+
+    private static P.GraphicFrame BuildTableFrame(
+        IReadOnlyList<string> columns,
+        IReadOnlyList<IReadOnlyList<object?>> rows,
+        long x, long y, long cx, long cy)
+    {
+        var columnWidth = cx / Math.Max(1, columns.Count);
+
+        var grid = new A.TableGrid();
+        for (var c = 0; c < columns.Count; c++)
+        {
+            grid.Append(new A.GridColumn { Width = columnWidth });
         }
 
-        return lines;
+        // FirstRow turns on header styling; BandRow alternates row shading. Both
+        // are rendered by PowerPoint from the theme, so the generator sets intent
+        // and the template's theme decides the appearance.
+        var table = new A.Table(
+            new A.TableProperties { FirstRow = true, BandRow = true },
+            grid);
+
+        table.Append(BuildRow(columns.Select(h => (object?)h).ToList(), header: true));
+
+        foreach (var row in rows)
+        {
+            table.Append(BuildRow(row, header: false));
+        }
+
+        return new P.GraphicFrame(
+            new P.NonVisualGraphicFrameProperties(
+                new P.NonVisualDrawingProperties { Id = 10U, Name = "data-table" },
+                new P.NonVisualGraphicFrameDrawingProperties(new A.GraphicFrameLocks { NoGrouping = true }),
+                new P.ApplicationNonVisualDrawingProperties()),
+            new P.Transform(
+                new A.Offset { X = x, Y = y },
+                new A.Extents { Cx = cx, Cy = cy }),
+            new A.Graphic(new A.GraphicData(table)
+            {
+                Uri = "http://schemas.openxmlformats.org/drawingml/2006/table"
+            }));
+    }
+
+    private static A.TableRow BuildRow(IReadOnlyList<object?> values, bool header)
+    {
+        var row = new A.TableRow { Height = header ? 370840L : 320040L };
+
+        foreach (var value in values)
+        {
+            row.Append(new A.TableCell(
+                new A.TextBody(
+                    new A.BodyProperties(),
+                    new A.ListStyle(),
+                    new A.Paragraph(
+                        new A.Run(
+                            new A.RunProperties { Language = "en-US", FontSize = header ? 1200 : 1100, Bold = header },
+                            new A.Text(Format(value))))),
+                new A.TableCellProperties()));
+        }
+
+        return row;
+    }
+
+    private static void AppendNote(SlidePart slidePart, long x, long y, long cx, string text)
+    {
+        var tree = slidePart.Slide.CommonSlideData!.ShapeTree!;
+
+        tree.Append(new P.Shape(
+            new P.NonVisualShapeProperties(
+                new P.NonVisualDrawingProperties { Id = 11U, Name = "table-note" },
+                new P.NonVisualShapeDrawingProperties(),
+                new P.ApplicationNonVisualDrawingProperties()),
+            new P.ShapeProperties(
+                new A.Transform2D(
+                    new A.Offset { X = x, Y = y },
+                    new A.Extents { Cx = cx, Cy = 274320L }),
+                new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle }),
+            new P.TextBody(
+                new A.BodyProperties(),
+                new A.ListStyle(),
+                new A.Paragraph(
+                    new A.Run(
+                        new A.RunProperties { Language = "en-US", FontSize = 900, Italic = true },
+                        new A.Text(text))))));
     }
 
     private static string Format(object? value) => value switch
