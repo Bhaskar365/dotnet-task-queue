@@ -113,7 +113,7 @@ public sealed class PackageIntegrityTests : IDisposable
 
         using var document = PresentationDocument.Open(path, isEditable: false);
 
-        Assert.Equal(1, document.PresentationPart!.SlideMasterParts.Count());
+        Assert.Single(document.PresentationPart!.SlideMasterParts);
 
         var layouts = document.PresentationPart.SlideParts
             .Select(s => s.SlideLayoutPart)
