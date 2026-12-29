@@ -24,6 +24,14 @@
     </label>
 
     <label>
+        Output format
+        <InputSelect @bind-Value="_model.Format">
+            <option value="@OutputFormat.Spreadsheet">Spreadsheet (.xlsx) - full row detail</option>
+            <option value="@OutputFormat.Presentation">Presentation (.pptx) - template-driven, merged</option>
+        </InputSelect>
+    </label>
+
+    <label>
         Sections, one per line
         <InputTextArea @bind-Value="_sectionsText" rows="5" />
     </label>
@@ -56,6 +64,8 @@
 
         [Range(1, 50_000)]
         public int RowsPerSection { get; set; } = 500;
+
+        public OutputFormat Format { get; set; } = OutputFormat.Spreadsheet;
     }
 
     private readonly FormModel _model = new();
@@ -85,6 +95,7 @@
                 ReportName = _model.ReportName,
                 RequestedBy = _model.RequestedBy,
                 RowsPerSection = _model.RowsPerSection,
+                Format = _model.Format,
                 Sections = sections
             };
 
@@ -121,7 +132,9 @@
     {
         using var scope = ScopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
-        var generator = scope.ServiceProvider.GetRequiredService<IDocumentGenerator>();
+        var generator = scope.ServiceProvider
+            .GetRequiredService<IDocumentGeneratorSelector>()
+            .For(request.Format);
 
         try
         {

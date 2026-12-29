@@ -22,13 +22,25 @@ public sealed class ReportsControllerTests
     private readonly InMemoryJobRepository _jobs = new();
     private readonly Mock<IDocumentGenerator> _generator = new();
 
+    /// <summary>
+    /// Returns the mocked generator for any format. The selector's own mapping is
+    /// covered by DocumentGeneratorSelectorTests; these tests are about what the
+    /// controller does with whatever it gets back.
+    /// </summary>
+    private sealed class StubSelector : IDocumentGeneratorSelector
+    {
+        private readonly IDocumentGenerator _generator;
+        public StubSelector(IDocumentGenerator generator) => _generator = generator;
+        public IDocumentGenerator For(OutputFormat format) => _generator;
+    }
+
     private ReportsController CreateController()
     {
         // A real container, so the scope the controller opens for its work item
         // resolves the same instances the test asserts against.
         var services = new ServiceCollection();
         services.AddSingleton<IJobRepository>(_jobs);
-        services.AddSingleton(_generator.Object);
+        services.AddSingleton<IDocumentGeneratorSelector>(new StubSelector(_generator.Object));
 
         var provider = services.BuildServiceProvider();
 

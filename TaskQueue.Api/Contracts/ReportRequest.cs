@@ -22,6 +22,9 @@ public sealed record ReportRequest
     [Range(1, 50_000)]
     public int RowsPerSection { get; init; } = 500;
 
+    /// <summary>Which document to produce. Defaults to a spreadsheet.</summary>
+    public OutputFormat Format { get; init; } = OutputFormat.Spreadsheet;
+
     /// <summary>Who asked for it. Attributed in the job log.</summary>
     [Required, StringLength(60)]
     public string RequestedBy { get; init; } = string.Empty;

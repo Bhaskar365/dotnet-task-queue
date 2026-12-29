@@ -104,7 +104,8 @@ public sealed class ReportsController : ControllerBase
     {
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
-        var generator = scope.ServiceProvider.GetRequiredService<IDocumentGenerator>();
+        var selector = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorSelector>();
+        var generator = selector.For(request.Format);
 
         try
         {

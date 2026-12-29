@@ -74,8 +74,10 @@ dashboard is correct regardless of which instance did the work.
 
 ## Two output pipelines
 
-Both satisfy `IDocumentGenerator`, so nothing upstream knows which one ran.
-Selected by `Documents:Format`.
+Both satisfy `IDocumentGenerator`. Which one runs is chosen **per request**, by the
+`format` field, not by configuration — two users wanting different formats at the
+same time is ordinary, and a global setting cannot serve both. The dashboard form
+has a dropdown; the API takes `"format": "Spreadsheet"` or `"Presentation"`.
 
 ### Spreadsheet (default)
 

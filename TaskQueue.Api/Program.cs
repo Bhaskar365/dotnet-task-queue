@@ -59,21 +59,15 @@ else
     builder.Services.AddScoped<IReportDataSource>(_ => new SqlReportDataSource(reportingConnection));
 }
 
-builder.Services.AddScoped<IDocumentGenerator, SpreadsheetGenerator>();
+// Both generators are registered concretely; the selector picks one per request,
+// because format belongs to the request rather than to the deployment.
+builder.Services.AddScoped<SpreadsheetGenerator>();
+builder.Services.AddScoped<PresentationGenerator>();
+builder.Services.AddScoped<IDocumentGeneratorSelector, DocumentGeneratorSelector>();
 
 // Presentation pipeline: template -> per-section decks -> merged deliverable.
 builder.Services.AddScoped<ITemplateSource, GeneratedTemplateSource>();
 builder.Services.AddScoped<IDeckMerger, DeckMerger>();
-builder.Services.AddScoped<PresentationGenerator>();
-builder.Services.AddScoped<SpreadsheetGenerator>();
-
-// Which writer runs is configuration, because both satisfy IDocumentGenerator and
-// nothing upstream needs to know which one it got.
-var format = builder.Configuration.GetValue("Documents:Format", "Spreadsheet");
-builder.Services.AddScoped<IDocumentGenerator>(sp =>
-    string.Equals(format, "Presentation", StringComparison.OrdinalIgnoreCase)
-        ? sp.GetRequiredService<PresentationGenerator>()
-        : sp.GetRequiredService<SpreadsheetGenerator>());
 
 builder.Services.AddHostedService<QueuedHostedService>();
 builder.Services.AddHostedService<StalledJobMonitor>();
