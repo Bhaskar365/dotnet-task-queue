@@ -5,6 +5,7 @@ using TaskQueue.Api.Charts;
 using TaskQueue.Api.Contracts;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
+using TaskQueue.Api.Jobs;
 using A = DocumentFormat.OpenXml.Drawing;
 using C = DocumentFormat.OpenXml.Drawing.Charts;
 using P = DocumentFormat.OpenXml.Presentation;
@@ -76,17 +77,26 @@ public sealed class PresentationGenerator : IDocumentGenerator
     public async Task<string> GenerateAsync(
         ReportRequest request,
         Guid jobId,
+        IJobProgress? progress = null,
         CancellationToken cancellationToken = default)
     {
+        progress ??= NullJobProgress.Instance;
+
         Directory.CreateDirectory(_options.OutputDirectory);
 
         var sectionDecks = new List<string>();
 
         try
         {
+            var index = 0;
+
             foreach (var section in request.Sections)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                index++;
+                await PaceAsync(progress, section, index, request.Sections.Count, cancellationToken)
+                    .ConfigureAwait(false);
 
                 var deck = await BuildSectionDeckAsync(section, request, cancellationToken)
                     .ConfigureAwait(false);
@@ -94,6 +104,8 @@ public sealed class PresentationGenerator : IDocumentGenerator
                 sectionDecks.Add(deck);
                 _logger.LogDebug("Job {JobId}: built section deck for {Section}", jobId, section);
             }
+
+            await progress.ReportAsync("Merging sections", cancellationToken).ConfigureAwait(false);
 
             var finalPath = Path.Combine(
                 _options.OutputDirectory,
@@ -114,6 +126,22 @@ public sealed class PresentationGenerator : IDocumentGenerator
             {
                 TryDelete(deck);
             }
+        }
+    }
+
+    /// <summary>
+    /// Announce the section about to be built, then pause if a simulated duration
+    /// is configured. Cancellable, so a stop signal is not held up by the delay.
+    /// </summary>
+    private async Task PaceAsync(
+        IJobProgress progress, string section, int index, int total, CancellationToken cancellationToken)
+    {
+        await progress.ReportAsync($"Section {index} of {total}: {section}", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (_options.SimulatedWorkPerSection > TimeSpan.Zero)
+        {
+            await Task.Delay(_options.SimulatedWorkPerSection, cancellationToken).ConfigureAwait(false);
         }
     }
 

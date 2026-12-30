@@ -2,7 +2,7 @@
 @rendermode InteractiveServer
 @inject IBackgroundTaskQueue Queue
 @inject IJobRepository Jobs
-@inject IServiceScopeFactory ScopeFactory
+@inject IReportJobRunner Runner
 @inject NavigationManager Navigation
 @using TaskQueue.Api.Documents
 @using TaskQueue.Api.Jobs
@@ -110,7 +110,7 @@
                 CreatedOnUtc = DateTime.UtcNow
             });
 
-            await Queue.EnqueueAsync(token => RunAsync(jobId, request, token));
+            await Queue.EnqueueAsync(token => Runner.RunAsync(jobId, request, token));
 
             Navigation.NavigateTo("/");
         }
@@ -121,35 +121,6 @@
         finally
         {
             _submitting = false;
-        }
-    }
-
-    // Same scoping rule as the controller: the work item outlives this component's
-    // scope, so it resolves its own services rather than capturing the injected
-    // ones. A Blazor circuit can also be torn down by the user closing the tab,
-    // which would dispose them mid-job.
-    private async Task RunAsync(Guid jobId, ReportRequest request, CancellationToken cancellationToken)
-    {
-        using var scope = ScopeFactory.CreateScope();
-        var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
-        var generator = scope.ServiceProvider
-            .GetRequiredService<IDocumentGeneratorSelector>()
-            .For(request.Format);
-
-        try
-        {
-            await jobs.MarkProcessingAsync(jobId, DateTime.UtcNow, cancellationToken);
-            var path = await generator.GenerateAsync(request, jobId, cancellationToken);
-            await jobs.MarkCompletedAsync(jobId, DateTime.UtcNow, path, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            await jobs.MarkFailedAsync(jobId, DateTime.UtcNow, ex.Message, CancellationToken.None);
-            throw;
         }
     }
 }

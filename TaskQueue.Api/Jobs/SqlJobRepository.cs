@@ -56,11 +56,29 @@ public sealed class SqlJobRepository : IJobRepository
             ("@JobId", SqlDbType.UniqueIdentifier, (object)jobId),
             ("@StartedOnUtc", SqlDbType.DateTime2, startedOnUtc));
 
+    /// <summary>
+    /// Record the current stage. Scoped to Processing rows deliberately: without
+    /// that clause a progress write arriving just after completion would resurrect
+    /// a stale stage onto a finished job.
+    /// </summary>
+    public Task ReportProgressAsync(Guid jobId, string stage, CancellationToken cancellationToken = default)
+        => ExecuteAsync(
+            """
+            UPDATE dbo.JobLog
+               SET Progress = @Progress
+             WHERE JobId = @JobId
+               AND State = 'Processing';
+            """,
+            cancellationToken,
+            ("@JobId", SqlDbType.UniqueIdentifier, (object)jobId),
+            ("@Progress", SqlDbType.NVarChar, Truncate(stage, 200)));
+
     public Task MarkCompletedAsync(Guid jobId, DateTime completedOnUtc, string outputPath, CancellationToken cancellationToken = default)
         => ExecuteAsync(
             """
             UPDATE dbo.JobLog
-               SET State = 'Completed', CompletedOnUtc = @CompletedOnUtc, OutputPath = @OutputPath
+               SET State = 'Completed', CompletedOnUtc = @CompletedOnUtc, OutputPath = @OutputPath,
+                   Progress = NULL
              WHERE JobId = @JobId;
             """,
             cancellationToken,
@@ -95,7 +113,7 @@ public sealed class SqlJobRepository : IJobRepository
             UPDATE dbo.JobLog
                SET State          = 'Stalled',
                    CompletedOnUtc = @Now,
-                   Error          = 'No progress reported; closed out by the stalled-job monitor.'
+                   Error          = 'Still Processing past the stall threshold; closed out by the stalled-job monitor.'
              WHERE State = 'Processing'
                AND StartedOnUtc IS NOT NULL
                AND StartedOnUtc < @StartedBeforeUtc;
@@ -115,7 +133,7 @@ public sealed class SqlJobRepository : IJobRepository
     {
         const string sql = """
             SELECT JobId, ReportName, RequestedBy, State, CreatedOnUtc,
-                   StartedOnUtc, CompletedOnUtc, OutputPath, Error
+                   StartedOnUtc, CompletedOnUtc, OutputPath, Error, Progress
               FROM dbo.JobLog
              WHERE JobId = @JobId;
             """;
@@ -135,7 +153,7 @@ public sealed class SqlJobRepository : IJobRepository
         const string sql = """
             SELECT TOP (@Limit)
                    JobId, ReportName, RequestedBy, State, CreatedOnUtc,
-                   StartedOnUtc, CompletedOnUtc, OutputPath, Error
+                   StartedOnUtc, CompletedOnUtc, OutputPath, Error, Progress
               FROM dbo.JobLog
              ORDER BY CreatedOnUtc DESC;
             """;
@@ -183,7 +201,8 @@ public sealed class SqlJobRepository : IJobRepository
         StartedOnUtc = r.IsDBNull(5) ? null : r.GetDateTime(5),
         CompletedOnUtc = r.IsDBNull(6) ? null : r.GetDateTime(6),
         OutputPath = r.IsDBNull(7) ? null : r.GetString(7),
-        Error = r.IsDBNull(8) ? null : r.GetString(8)
+        Error = r.IsDBNull(8) ? null : r.GetString(8),
+        Progress = r.IsDBNull(9) ? null : r.GetString(9)
     };
 
     private static string Truncate(string value, int max)

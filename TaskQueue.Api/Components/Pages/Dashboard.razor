@@ -47,8 +47,27 @@ else
             @foreach (var job in _jobs)
             {
                 <tr>
-                    <td><span class="state @job.State.ToString().ToLowerInvariant()">@job.State</span></td>
-                    <td>@job.ReportName</td>
+                    <td>
+                        <span class="state @job.State.ToString().ToLowerInvariant()">
+                            @if (job.State == JobState.Processing)
+                            {
+                                @* Marks that the worker holds this job right now.
+                                   Driven by state from the store, not by a timer in
+                                   the browser: a spinner that animates regardless of
+                                   what the worker is doing is a lie that looks like
+                                   progress. *@
+                                <span class="spinner" aria-hidden="true"></span>
+                            }
+                            @job.State
+                        </span>
+                    </td>
+                    <td>
+                        @job.ReportName
+                        @if (job.Progress is not null)
+                        {
+                            <span class="progress">@job.Progress</span>
+                        }
+                    </td>
                     <td>@job.RequestedBy</td>
                     <td>@job.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm:ss")</td>
                     <td>@Duration(job)</td>

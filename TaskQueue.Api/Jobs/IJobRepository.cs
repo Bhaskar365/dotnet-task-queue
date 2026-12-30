@@ -15,6 +15,12 @@ public interface IJobRepository
 
     Task MarkProcessingAsync(Guid jobId, DateTime startedOnUtc, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Record where a running job has got to. Best-effort by nature: a progress
+    /// write that fails must not fail the job it is describing.
+    /// </summary>
+    Task ReportProgressAsync(Guid jobId, string stage, CancellationToken cancellationToken = default);
+
     Task MarkCompletedAsync(Guid jobId, DateTime completedOnUtc, string outputPath, CancellationToken cancellationToken = default);
 
     Task MarkFailedAsync(Guid jobId, DateTime completedOnUtc, string error, CancellationToken cancellationToken = default);

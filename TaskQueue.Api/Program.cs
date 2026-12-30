@@ -72,6 +72,10 @@ builder.Services.AddScoped<ITemplateSource, GeneratedTemplateSource>();
 builder.Services.AddScoped<IDeckMerger, DeckMerger>();
 builder.Services.AddScoped<IChartBuilder, BarChartBuilder>();
 
+// Singleton: the queue hands this to the worker after the request that queued the
+// work has ended, so it must not belong to a scope. It opens its own.
+builder.Services.AddSingleton<IReportJobRunner, ReportJobRunner>();
+
 builder.Services.AddHostedService<QueuedHostedService>();
 builder.Services.AddHostedService<StalledJobMonitor>();
 

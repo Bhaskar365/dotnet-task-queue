@@ -1,4 +1,5 @@
 using TaskQueue.Api.Contracts;
+using TaskQueue.Api.Jobs;
 
 namespace TaskQueue.Api.Documents;
 
@@ -24,9 +25,16 @@ namespace TaskQueue.Api.Documents;
 public interface IDocumentGenerator
 {
     /// <summary>
-    /// Generate the workbook and return the path written.
+    /// Generate the document and return the path written.
+    ///
     /// Must honour <paramref name="cancellationToken"/> between sections so that
-    /// shutdown does not have to wait for a long report to finish.
+    /// shutdown does not have to wait for a long report to finish, and should
+    /// report each section through <paramref name="progress"/> so a job that takes
+    /// minutes is distinguishable from one that has hung.
     /// </summary>
-    Task<string> GenerateAsync(ReportRequest request, Guid jobId, CancellationToken cancellationToken = default);
+    Task<string> GenerateAsync(
+        ReportRequest request,
+        Guid jobId,
+        IJobProgress? progress = null,
+        CancellationToken cancellationToken = default);
 }

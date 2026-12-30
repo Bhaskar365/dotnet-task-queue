@@ -17,6 +17,14 @@ public sealed record JobRecord
     public string? Error { get; init; }
 
     /// <summary>
+    /// Where the job has got to, as free text - "Section 2 of 5: South".
+    ///
+    /// Null while queued and while finished. A progress note left behind on a
+    /// completed job reads as though it stopped there.
+    /// </summary>
+    public string? Progress { get; init; }
+
+    /// <summary>
     /// How long the job has existed. The stalled-job monitor uses elapsed time
     /// since <see cref="StartedOnUtc"/>, not since creation, because queue wait
     /// is not evidence of anything being wrong.

@@ -5,6 +5,7 @@ using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.Extensions.Options;
 using TaskQueue.Api.Contracts;
 using TaskQueue.Api.Data;
+using TaskQueue.Api.Jobs;
 
 namespace TaskQueue.Api.Documents;
 
@@ -12,6 +13,22 @@ public sealed class DocumentOptions
 {
     /// <summary>Where generated workbooks are written.</summary>
     public string OutputDirectory { get; set; } = Path.Combine(Path.GetTempPath(), "taskqueue-reports");
+
+    /// <summary>
+    /// Artificial pause per section, to make the queue observable.
+    ///
+    /// DEFAULTS TO ZERO, AND SHOULD STAY THERE OUTSIDE A DEMO.
+    /// Generating a few synthetic sections takes well under a second, so every job
+    /// goes Queued -> Completed between two dashboard polls and the queue appears to
+    /// do nothing. The system this mirrors took minutes per report, which is the
+    /// whole reason the work is queued rather than done in the request.
+    ///
+    /// This makes the demo representative of that, rather than making it slow: with
+    /// a delay configured you can watch depth build, a job sit in Processing with
+    /// its stage updating, and backpressure engage when the channel fills.
+    /// Development configuration sets it; production configuration must not.
+    /// </summary>
+    public TimeSpan SimulatedWorkPerSection { get; set; } = TimeSpan.Zero;
 }
 
 /// <summary>
@@ -46,8 +63,11 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
     public async Task<string> GenerateAsync(
         ReportRequest request,
         Guid jobId,
+        IJobProgress? progress = null,
         CancellationToken cancellationToken = default)
     {
+        progress ??= NullJobProgress.Instance;
+
         Directory.CreateDirectory(_options.OutputDirectory);
 
         var path = Path.Combine(
@@ -68,6 +88,9 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
                 // Checked between sections rather than mid-write, so the file on
                 // disk is never a half-written workbook.
                 cancellationToken.ThrowIfCancellationRequested();
+
+                await PaceAsync(progress, section, (int)sheetId, request.Sections.Count, cancellationToken)
+                    .ConfigureAwait(false);
 
                 var dataSet = await _dataSource
                     .GetSectionAsync(section, request.RowsPerSection, cancellationToken)
@@ -96,6 +119,26 @@ public sealed class SpreadsheetGenerator : IDocumentGenerator
             jobId, path, request.Sections.Count);
 
         return path;
+    }
+
+    /// <summary>
+    /// Announce the section about to be written, then pause if a simulated duration
+    /// is configured.
+    ///
+    /// The delay is cancellable, so shutdown is not held up by it - a Thread.Sleep
+    /// here would block the worker thread and make the whole queue unresponsive to
+    /// a stop signal.
+    /// </summary>
+    private async Task PaceAsync(
+        IJobProgress progress, string section, int index, int total, CancellationToken cancellationToken)
+    {
+        await progress.ReportAsync($"Section {index} of {total}: {section}", cancellationToken)
+            .ConfigureAwait(false);
+
+        if (_options.SimulatedWorkPerSection > TimeSpan.Zero)
+        {
+            await Task.Delay(_options.SimulatedWorkPerSection, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static SheetData BuildSheetData(ReportDataSet dataSet)

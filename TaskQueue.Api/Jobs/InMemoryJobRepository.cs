@@ -23,12 +23,18 @@ public sealed class InMemoryJobRepository : IJobRepository
     public Task MarkProcessingAsync(Guid jobId, DateTime startedOnUtc, CancellationToken cancellationToken = default)
         => Update(jobId, j => j with { State = JobState.Processing, StartedOnUtc = startedOnUtc });
 
+    public Task ReportProgressAsync(Guid jobId, string stage, CancellationToken cancellationToken = default)
+        => Update(jobId, j => j with { Progress = stage });
+
     public Task MarkCompletedAsync(Guid jobId, DateTime completedOnUtc, string outputPath, CancellationToken cancellationToken = default)
         => Update(jobId, j => j with
         {
             State = JobState.Completed,
             CompletedOnUtc = completedOnUtc,
-            OutputPath = outputPath
+            OutputPath = outputPath,
+            // Cleared on purpose: a finished job showing "section 2 of 5" reads as
+            // though it stopped there.
+            Progress = null
         });
 
     public Task MarkFailedAsync(Guid jobId, DateTime completedOnUtc, string error, CancellationToken cancellationToken = default)
@@ -36,7 +42,10 @@ public sealed class InMemoryJobRepository : IJobRepository
         {
             State = JobState.Failed,
             CompletedOnUtc = completedOnUtc,
-            Error = error
+            Error = error,
+            // Kept: on a failure, the last stage reached is the most useful thing
+            // on the record.
+            Progress = j.Progress
         });
 
     public Task<int> MarkStalledAsync(DateTime startedBeforeUtc, CancellationToken cancellationToken = default)
@@ -61,7 +70,7 @@ public sealed class InMemoryJobRepository : IJobRepository
             {
                 State = JobState.Stalled,
                 CompletedOnUtc = startedBeforeUtc,
-                Error = "No progress reported; closed out by the stalled-job monitor."
+                Error = "Still Processing past the stall threshold; closed out by the stalled-job monitor."
             };
             closed++;
         }

@@ -116,3 +116,40 @@ button {
 button:disabled { opacity: .55; cursor: default; }
 
 .validation-message { color: #991b1b; font-size: .8rem; }
+
+/*
+   Processing indicator.
+
+   Rendered only for jobs the store reports as Processing, so it stops when the
+   work stops. A spinner driven by a browser timer keeps turning after a worker
+   has died, which is worse than no indicator: it reports progress that is not
+   happening.
+*/
+.spinner {
+    display: inline-block;
+    width: .7em;
+    height: .7em;
+    margin-right: .4em;
+    vertical-align: -.05em;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+}
+
+@keyframes spin {
+    to { transform: rotate(360deg); }
+}
+
+/* Respect a reader who has asked the system for less motion. */
+@media (prefers-reduced-motion: reduce) {
+    .spinner { animation-duration: 2.4s; }
+}
+
+/* The stage a running job has reached, e.g. "Section 2 of 5: South". */
+.progress {
+    display: block;
+    margin-top: .15rem;
+    font-size: .78rem;
+    color: var(--muted);
+}

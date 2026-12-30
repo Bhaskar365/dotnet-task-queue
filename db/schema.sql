@@ -28,6 +28,11 @@ CREATE TABLE dbo.JobLog
     OutputPath      NVARCHAR(400)    NULL,
     Error           NVARCHAR(1000)   NULL,
 
+    -- Where a running job has got to, e.g. 'Section 2 of 5: South'. Written while
+    -- Processing and cleared on completion, so a finished job does not display a
+    -- stage it has long since passed.
+    Progress        NVARCHAR(200)    NULL,
+
     CONSTRAINT CK_JobLog_State CHECK
         (State IN ('Queued', 'Processing', 'Completed', 'Failed', 'Stalled'))
 );

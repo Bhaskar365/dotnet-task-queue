@@ -123,7 +123,7 @@ public sealed class SpreadsheetGeneratorTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             async () => await CreateGenerator().GenerateAsync(
-                Request("North", "South"), Guid.NewGuid(), cts.Token));
+                Request("North", "South"), Guid.NewGuid(), cancellationToken: cts.Token));
     }
 
     public void Dispose()

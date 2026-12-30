@@ -47,7 +47,10 @@ public sealed class ReportsControllerTests
         return new ReportsController(
             _queue,
             _jobs,
-            provider.GetRequiredService<IServiceScopeFactory>(),
+            new ReportJobRunner(
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                TimeProvider.System,
+                NullLogger<ReportJobRunner>.Instance),
             TimeProvider.System,
             NullLogger<ReportsController>.Instance);
     }
@@ -82,7 +85,7 @@ public sealed class ReportsControllerTests
         await CreateController().Enqueue(Request(), CancellationToken.None);
 
         _generator.Verify(
-            g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<IJobProgress?>(), It.IsAny<CancellationToken>()),
             Times.Never);
         Assert.Equal(1, _queue.Depth);
     }
@@ -104,7 +107,7 @@ public sealed class ReportsControllerTests
     public async Task Running_the_queued_work_item_completes_the_job()
     {
         _generator
-            .Setup(g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Setup(g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<IJobProgress?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(@"C:\out\report.xlsx");
 
         var result = await CreateController().Enqueue(Request(), CancellationToken.None);
@@ -123,7 +126,7 @@ public sealed class ReportsControllerTests
     public async Task A_generator_failure_is_recorded_against_the_job()
     {
         _generator
-            .Setup(g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Setup(g => g.GenerateAsync(It.IsAny<ReportRequest>(), It.IsAny<Guid>(), It.IsAny<IJobProgress?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("template missing"));
 
         var result = await CreateController().Enqueue(Request(), CancellationToken.None);

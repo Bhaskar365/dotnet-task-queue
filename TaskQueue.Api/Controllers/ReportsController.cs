@@ -12,20 +12,20 @@ public sealed class ReportsController : ControllerBase
 {
     private readonly IBackgroundTaskQueue _queue;
     private readonly IJobRepository _jobs;
-    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IReportJobRunner _runner;
     private readonly TimeProvider _clock;
     private readonly ILogger<ReportsController> _logger;
 
     public ReportsController(
         IBackgroundTaskQueue queue,
         IJobRepository jobs,
-        IServiceScopeFactory scopeFactory,
+        IReportJobRunner runner,
         TimeProvider clock,
         ILogger<ReportsController> logger)
     {
         _queue = queue;
         _jobs = jobs;
-        _scopeFactory = scopeFactory;
+        _runner = runner;
         _clock = clock;
         _logger = logger;
     }
@@ -59,7 +59,11 @@ public sealed class ReportsController : ControllerBase
         // ordering would lose it entirely.
         await _jobs.CreateAsync(job, cancellationToken).ConfigureAwait(false);
 
-        await _queue.EnqueueAsync(token => RunAsync(jobId, request, token), cancellationToken).ConfigureAwait(false);
+        // The closure captures the runner, which is a singleton, and the request
+        // data. It deliberately captures no scoped service: those belong to this
+        // HTTP request and are disposed when the response is sent, while the work
+        // item runs later on the queue worker. ReportJobRunner opens its own scope.
+        await _queue.EnqueueAsync(token => _runner.RunAsync(jobId, request, token), cancellationToken).ConfigureAwait(false);
 
         _logger.LogInformation(
             "Job {JobId} queued: {ReportName}, {Sections} section(s), requested by {RequestedBy}",
@@ -89,47 +93,4 @@ public sealed class ReportsController : ControllerBase
     [HttpGet("queue")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public IActionResult QueueDepth() => Ok(new { depth = _queue.Depth });
-
-    /// <summary>
-    /// The work item. Runs on the queue worker, long after this request has ended.
-    ///
-    /// A NEW DI SCOPE IS OPENED HERE, AND THAT IS THE POINT.
-    /// The controller's own scoped services are disposed when the response is sent.
-    /// Capturing _jobs in this closure would hand the worker a repository whose
-    /// connection is already gone - the single most common bug in .NET background
-    /// processing, and one that only shows up under load, because a fast request
-    /// can finish before the worker starts.
-    /// </summary>
-    private async Task RunAsync(Guid jobId, ReportRequest request, CancellationToken cancellationToken)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var jobs = scope.ServiceProvider.GetRequiredService<IJobRepository>();
-        var selector = scope.ServiceProvider.GetRequiredService<IDocumentGeneratorSelector>();
-        var generator = selector.For(request.Format);
-
-        try
-        {
-            await jobs.MarkProcessingAsync(jobId, _clock.GetUtcNow().UtcDateTime, cancellationToken).ConfigureAwait(false);
-
-            var path = await generator.GenerateAsync(request, jobId, cancellationToken).ConfigureAwait(false);
-
-            await jobs.MarkCompletedAsync(jobId, _clock.GetUtcNow().UtcDateTime, path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // Shutdown, not a fault. Left in Processing so the stalled-job monitor
-            // closes it out, rather than recording a failure the user did not cause.
-            _logger.LogWarning("Job {JobId} cancelled", jobId);
-            throw;
-        }
-        catch (Exception ex)
-        {
-            // Caught and recorded, then rethrown so the worker logs it too. The
-            // original code did `throw new Exception(ex.Message)` here, which
-            // discards the stack trace and leaves nothing to diagnose from.
-            _logger.LogError(ex, "Job {JobId} failed", jobId);
-            await jobs.MarkFailedAsync(jobId, _clock.GetUtcNow().UtcDateTime, ex.Message, CancellationToken.None).ConfigureAwait(false);
-            throw;
-        }
-    }
 }

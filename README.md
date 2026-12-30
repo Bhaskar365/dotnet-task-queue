@@ -6,7 +6,7 @@ status instead of holding a connection open.
 
 .NET 8 · bounded `System.Threading.Channels` · hosted `BackgroundService` workers ·
 OpenXML SDK, spreadsheet and template-driven presentation pipelines ·
-SQL Server or in-memory job state · Blazor dashboard · 84 tests
+SQL Server or in-memory job state · Blazor dashboard · 98 tests
 
 ---
 
@@ -29,41 +29,105 @@ id and a `Location` header pointing at the status endpoint.
 
 ## Design
 
+```mermaid
+flowchart TD
+    A["POST /api/reports<br/>or the Blazor form at /new"]
+    S[("Job store<br/>SQL Server JobLog<br/>or in-memory")]
+    C(["Caller<br/>polls for status"])
+    Q{{"BackgroundTaskQueue<br/>bounded Channel<br/>capacity 100 · FullMode = Wait"}}
+    W["QueuedHostedService<br/>BackgroundService<br/>one work item at a time"]
+    R["ReportJobRunner<br/>opens a NEW DI scope"]
+    G{"IDocumentGeneratorSelector<br/>reads request.OutputFormat"}
+    XL["SpreadsheetGenerator<br/>one worksheet per section"]
+    PP["PresentationGenerator<br/>template → section decks → merge"]
+    CH["BarChartBuilder<br/>cached values + embedded workbook"]
+    D["IReportDataSource<br/>synthetic or SQL"]
+    M["StalledJobMonitor<br/>BackgroundService<br/>sweeps on an interval"]
+    DASH["Blazor dashboard at /<br/>polls every 2s"]
+
+    A -->|"1 · record as Queued"| S
+    A -->|"2 · enqueue work item"| Q
+    A -->|"3 · 202 Accepted + job id"| C
+
+    Q --> W
+    W --> R
+    R --> G
+    G -->|Spreadsheet| XL
+    G -->|Presentation| PP
+    PP --> CH
+    XL --> D
+    PP --> D
+
+    R -.->|"Processing · per-section progress · Completed / Failed"| S
+    M -.->|"close out jobs stuck in Processing"| S
+    S -.->|"reads the same state the API does"| DASH
 ```
-POST /api/reports   (or the dashboard form)
-       |
-       v
-  job recorded as Queued  ---------------------> SQL Server (or in-memory)
-       |
-       v
-  bounded Channel<Func<CancellationToken, Task>>      capacity 100, FullMode = Wait
-       |
-       v
-  QueuedHostedService  (BackgroundService)
-       |
-       +-- opens a NEW DI scope per work item
-       +-- IReportDataSource.GetSectionAsync(...)      where the rows come from
-       +-- IDocumentGenerator.GenerateAsync(...)       how the workbook is written
-       +-- marks Processing -> Completed / Failed
-       |
-  StalledJobMonitor  (BackgroundService, sweeps on an interval)
-       |
-       +-- closes out jobs stuck in Processing past a threshold
-       v
-  /                             Blazor dashboard, polls every 2s
-  /new                          submit form
-  GET /api/reports/{jobId}      job state
-  GET /api/reports              recent jobs
-  GET /api/reports/queue        current queue depth
-  GET /health                   queue depth, which store and source are active
-  /swagger                      API explorer
+
+Solid arrows are the path a report takes. Dashed arrows are state: everything that
+reports or reads status goes through the job store, never directly to the UI.
+
+| endpoint | purpose |
+|:--|:--|
+| `POST /api/reports` | queue a report, returns `202` with a job id |
+| `GET /api/reports/{jobId}` | one job's state, including the stage it has reached |
+| `GET /api/reports` | recent jobs |
+| `GET /api/reports/queue` | current queue depth |
+| `GET /health` | queue depth, which store and data source are active |
+| `/` · `/new` | dashboard and submit form |
+| `/swagger` | API explorer |
+
+### Concurrency: what is and is not parallel here
+
+Worth being precise, because "asynchronous" and "parallel" get used
+interchangeably and they are not the same thing.
+
+**Concurrent.** The HTTP request thread and the queue worker are independent. A
+request records the job, drops a work item on the channel and returns, while the
+worker processes items on its own. Every step is `async`/`await` over real I/O, so
+no thread sits blocked waiting on a disk write or a database round trip. The
+channel itself is thread-safe and accepts writers from any number of request
+threads at once.
+
+**Not parallel.** `QueuedHostedService` runs one work item at a time:
+
+```csharp
+var workItem = await _taskQueue.DequeueAsync(stoppingToken);
+await workItem(stoppingToken);
 ```
+
+That `await` is the decision. Jobs run in the order they were queued, one after
+another, and the sections within a job are sequential too. Four reports queued
+together finish in sequence, not at once.
+
+**Why.** Generation is CPU and file-I/O bound. Running several on a small host
+trades throughput for contention and makes any individual report's duration
+unpredictable, which matters when a user is watching a progress indicator. In-order
+processing is also a property worth having: it makes queue depth mean something.
+
+**How you would add it.** Start *n* workers reading the same channel, with *n* from
+configuration. What you must not do is replace the `await` with
+`_ = Task.Run(() => workItem(token))`. That returns to the dequeue loop
+immediately, so the channel drains as fast as it fills, the bound stops applying,
+nothing observes the task, and a failure inside it is unhandled. The queue would
+appear to be working perfectly while providing none of the guarantees it exists
+for.
 
 ### The dashboard
 
 A Blazor Server page at `/` lists recent jobs and refreshes every two seconds, so
-you can watch a job move `Queued` → `Processing` → `Completed` with its duration
-and output path. `/new` submits one.
+you can watch a job move `Queued` → `Processing` → `Completed` with its duration,
+the stage it has reached, and its output path. `/new` submits one.
+
+A job in `Processing` shows a spinner and the section it is on — "Section 2 of 4:
+South". The spinner is rendered only for jobs the **store** reports as processing,
+so it stops when the work stops. A spinner driven by a browser timer keeps turning
+after a worker has died, which is worse than no indicator at all: it reports
+progress that is not happening.
+
+Progress is written to the job store by the generator, not pushed to the browser,
+for the same reason the dashboard polls rather than subscribes. A push shows nothing
+to someone who opens the page halfway through a job, and nothing at all when
+another instance is the one doing the work.
 
 It reads the repository directly rather than calling its own API over HTTP. Going
 through HTTP would mean a second code path to the same data and a second place for
@@ -71,6 +135,19 @@ it to disagree. Polling rather than pushing is deliberate too: a push would need
 the worker to notify the UI, which couples them and shows nothing when a second
 instance ran the job. Polling reads the same persisted state the API does, so the
 dashboard is correct regardless of which instance did the work.
+
+### Seeing it work
+
+Synthetic sections generate in milliseconds, so out of the box every job goes
+`Queued` → `Completed` between two polls and the queue looks like it does nothing.
+`Documents:SimulatedWorkPerSection` adds a cancellable pause per section;
+development configuration sets it to two seconds, production configuration leaves
+it unset, and the default is `TimeSpan.Zero`.
+
+It makes the demo representative of a system whose reports took minutes, rather
+than making it slow. With it set you can watch a job hold `Processing` while its
+stage advances, see `Queue depth` build as more arrive, and watch them complete in
+the order they were queued.
 
 ## Two output pipelines
 
@@ -321,6 +398,7 @@ switches the data source. They are independent — either, both, or neither.
 | `StalledJobMonitor:SweepInterval` | 00:03:00 | how often to sweep |
 | `StalledJobMonitor:StalledAfter` | 00:15:00 | must exceed the slowest legitimate report |
 | `Documents:OutputDirectory` | temp path | where output is written |
+| `Documents:SimulatedWorkPerSection` | `00:00:00` | demo pause per section; Development sets `00:00:02` |
 | `Templates:WorkingDirectory` | temp path | where intermediate decks are built |
 | `ConnectionStrings:JobLog` | unset | unset means in-memory job state |
 | `ConnectionStrings:Reporting` | unset | unset means synthetic data |
@@ -336,7 +414,7 @@ deployment serves both formats and the caller is the one who knows which it want
 dotnet test
 ```
 
-84 tests, no database and no network required.
+98 tests, no database and no network required.
 
 | file | covers |
 |:--|:--|
@@ -351,6 +429,9 @@ dotnet test
 | `PackageIntegrityTests` | relationships resolve both ways, one layout and one master survive a merge, the table has the expected columns and rows, no placeholder text remains |
 | `ChartSeriesTests` | which column becomes the series, empty and mixed columns, point caps, categories and values staying the same length |
 | `ChartIntegrityTests` | the slide's chart reference resolves, every chart carries an embedded workbook, **the cache matches that workbook**, formulas address rows that exist, numbers stay invariant under a comma-decimal culture |
+| `ReportJobRunnerTests` | Processing then Completed, a failure recorded and rethrown, cancellation not recorded as a failure, the generator actually receives a progress sink |
+| `ProgressReportingTests` | every section reported, the merge reported separately, a configured pause is applied and stays cancellable |
+| `JobProgressPersistenceTests` | progress readable while running, cleared on completion, kept on failure |
 
 The document tests write real files to a temp directory and delete it afterwards.
 They assert each package's shape and validate it against the OpenXML schema, and
@@ -388,10 +469,15 @@ other. Scaling out needs a shared broker. An in-process channel is deliberately 
 simpler choice for a single service, and job state is already external, so the
 dashboard stays consistent either way.
 
-**Sequential processing.** One work item at a time. Generation is CPU and file-IO
-bound, so parallelism on a small host trades throughput for contention and makes
-durations unpredictable. A configured worker count would be the way to add it, not
-an unawaited `Task.Run`.
+**Sequential processing.** One work item at a time, by choice rather than by
+omission — see [Concurrency](#concurrency-what-is-and-is-not-parallel-here) for
+what that does and does not mean, and for the wrong way to change it.
+
+**Stall detection still measures elapsed time, not progress.** Now that jobs report
+a stage, a stuck job could be identified by its stage not advancing, which is a far
+better signal than a fixed threshold that has to exceed the slowest legitimate
+report. Doing that properly means storing a last-progress timestamp and sweeping on
+it; the threshold approach is what is implemented.
 
 **No authentication.** `RequestedBy` is taken from the request body and trusted.
 Real deployments would take it from the authenticated principal.
