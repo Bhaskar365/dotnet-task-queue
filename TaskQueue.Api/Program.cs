@@ -3,6 +3,7 @@ using TaskQueue.Api.Components;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
 using TaskQueue.Api.Jobs;
+using TaskQueue.Api.Charts;
 using TaskQueue.Api.Presentations;
 using TaskQueue.Api.Queueing;
 
@@ -69,6 +70,7 @@ builder.Services.AddScoped<IDocumentGeneratorSelector, DocumentGeneratorSelector
 // Presentation pipeline: template -> per-section decks -> merged deliverable.
 builder.Services.AddScoped<ITemplateSource, GeneratedTemplateSource>();
 builder.Services.AddScoped<IDeckMerger, DeckMerger>();
+builder.Services.AddScoped<IChartBuilder, BarChartBuilder>();
 
 builder.Services.AddHostedService<QueuedHostedService>();
 builder.Services.AddHostedService<StalledJobMonitor>();

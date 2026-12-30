@@ -1,6 +1,7 @@
 using DocumentFormat.OpenXml.Packaging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using TaskQueue.Api.Charts;
 using TaskQueue.Api.Contracts;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
@@ -36,6 +37,7 @@ public sealed class PackageIntegrityTests : IDisposable
             NullLogger<GeneratedTemplateSource>.Instance),
         new SyntheticReportDataSource(),
         new DeckMerger(NullLogger<DeckMerger>.Instance),
+        new BarChartBuilder(NullLogger<BarChartBuilder>.Instance),
         Options.Create(new DocumentOptions { OutputDirectory = _output }),
         NullLogger<PresentationGenerator>.Instance);
 

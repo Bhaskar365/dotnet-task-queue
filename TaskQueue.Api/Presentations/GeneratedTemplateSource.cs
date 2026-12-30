@@ -42,9 +42,25 @@ public sealed class GeneratedTemplateSource : ITemplateSource
     /// </summary>
     public const string TableShape = "ph-table";
 
+    /// <summary>
+    /// Marks where the chart goes, on the same terms as <see cref="TableShape"/>:
+    /// the generator takes its extents and swaps in a GraphicFrame holding a chart.
+    /// </summary>
+    public const string ChartShape = "ph-chart";
+
     // 16:9 at 914400 EMU per inch.
     private const long SlideWidth = 12192000;
     private const long SlideHeight = 6858000;
+
+    // Content band below the title and subtitle, split into two columns with a
+    // gutter. These are the template's coordinates and the only place they appear:
+    // the generator reads them off the placeholders rather than restating them,
+    // which is what lets this layout change without touching generation code.
+    private const long ContentLeft = 838200;
+    private const long ContentTop = 2286000;
+    private const long ContentHeight = 3657600;
+    private const long Gutter = 152400;
+    private const long HalfWidth = (SlideWidth - (2 * ContentLeft) - Gutter) / 2;
 
     private readonly TemplateOptions _options;
     private readonly ILogger<GeneratedTemplateSource> _logger;
@@ -156,7 +172,12 @@ public sealed class GeneratedTemplateSource : ITemplateSource
             x: 838200, y: 1600200, cx: 10515600, cy: 609600, fontSize: 1600, bold: false));
 
         tree.Append(TextPlaceholder(4U, TableShape, "{{table}}",
-            x: 838200, y: 2286000, cx: 10515600, cy: 3657600, fontSize: 1200, bold: false));
+            x: ContentLeft, y: ContentTop, cx: HalfWidth, cy: ContentHeight,
+            fontSize: 1200, bold: false));
+
+        tree.Append(TextPlaceholder(5U, ChartShape, "{{chart}}",
+            x: ContentLeft + HalfWidth + Gutter, y: ContentTop, cx: HalfWidth, cy: ContentHeight,
+            fontSize: 1200, bold: false));
 
         slidePart.Slide = new P.Slide(new P.CommonSlideData(tree), new P.ColorMapOverride(new A.MasterColorMapping()));
         slidePart.AddPart(layoutPart);

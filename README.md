@@ -6,7 +6,7 @@ status instead of holding a connection open.
 
 .NET 8 · bounded `System.Threading.Channels` · hosted `BackgroundService` workers ·
 OpenXML SDK, spreadsheet and template-driven presentation pipelines ·
-SQL Server or in-memory job state · Blazor dashboard · 64 tests
+SQL Server or in-memory job state · Blazor dashboard · 84 tests
 
 ---
 
@@ -107,7 +107,7 @@ intermediates deleted
 
 **Shapes are located by name, and that is the point.** Every shape in a `.pptx`
 carries a name in `NonVisualDrawingProperties.Name`. This looks placeholders up by
-name — `ph-title`, `ph-subtitle`, `ph-table` — and writes into them.
+name — `ph-title`, `ph-subtitle`, `ph-table`, `ph-chart` — and writes into them.
 
 The alternative, which systems like this usually grow into, is computing layout in
 code: walking to a slide by index, reaching a shape by position, setting `Offset`
@@ -127,6 +127,46 @@ reader can select, sort and restyle, while the template still decides where it s
 and how large it is. The first attempt wrote pipe-delimited text into the shape
 instead; that renders as ragged columns, because a proportional font gives `|` no
 fixed width, and no structural assertion would have flagged it.
+
+`ph-chart` works the same way and swaps in a chart. That one is worth its own
+section.
+
+### A chart stores its numbers twice
+
+This is the part of OpenXML that bites, and it is why charts are harder than tables
+by a wide margin. Every chart in a `.pptx` holds the same figures in two places:
+
+1. **a cache** in the chart XML — `c:numCache` for values, `c:strCache` for category
+   labels
+2. **a complete `.xlsx` workbook**, embedded in the package as a binary part
+
+PowerPoint draws the chart from the cache. It never opens the workbook to render;
+the workbook is what appears when a reader chooses **Edit Data**. Nothing in the
+file format keeps the two in step, so there are two ways to be wrong and they fail
+differently:
+
+| what you wrote | what happens |
+|:--|:--|
+| cache only | chart renders correctly, **Edit Data** opens a blank or contradictory sheet |
+| workbook only | workbook is right, and **the slide shows no bars, or last month's** |
+
+The second is the dangerous one. The file opens, passes schema validation, has every
+relationship intact, and quietly shows the wrong figures to whoever is reading the
+deck. Nothing structural detects it, because structurally nothing is wrong — the two
+parts are both valid and they disagree.
+
+`BarChartBuilder` writes both from a single `ChartSeries`, and derives the cache's
+cell-range formulas (`Sheet1!$B$2:$B$9`) from the same row count that lays out the
+worksheet, so the ranges cannot address rows the workbook does not have.
+`ChartIntegrityTests.Cached_values_match_the_embedded_workbook` opens the saved
+package, reads the cache, opens the embedded workbook, and compares them. That
+comparison is the only check that can catch this class of fault.
+
+One more trap worth naming: numbers in the file format are always invariant. On a
+machine whose locale uses a comma decimal separator, a careless `ToString()` writes
+`1234,56` into `c:v`. The package still opens. The chart reads it as `123456` or
+drops the point, so the deck is wrong by two orders of magnitude in one region and
+correct in another. `Numbers_are_invariant_under_a_comma_decimal_culture` pins it.
 
 **The template is authored in code, not committed as a `.pptx`.** A binary template
 cannot be reviewed in a diff, so nobody notices when branding or client content
@@ -296,7 +336,7 @@ deployment serves both formats and the caller is the one who knows which it want
 dotnet test
 ```
 
-64 tests, no database and no network required.
+84 tests, no database and no network required.
 
 | file | covers |
 |:--|:--|
@@ -309,6 +349,8 @@ dotnet test
 | `PresentationGeneratorTests` | schema validation, one slide per section, unique slide ids, placeholders actually filled, intermediates cleaned up |
 | `DocumentGeneratorSelectorTests` | each format resolves to its generator, an unmapped format throws rather than falling back |
 | `PackageIntegrityTests` | relationships resolve both ways, one layout and one master survive a merge, the table has the expected columns and rows, no placeholder text remains |
+| `ChartSeriesTests` | which column becomes the series, empty and mixed columns, point caps, categories and values staying the same length |
+| `ChartIntegrityTests` | the slide's chart reference resolves, every chart carries an embedded workbook, **the cache matches that workbook**, formulas address rows that exist, numbers stay invariant under a comma-decimal culture |
 
 The document tests write real files to a temp directory and delete it afterwards.
 They assert each package's shape and validate it against the OpenXML schema, and
@@ -354,11 +396,12 @@ an unawaited `Task.Run`.
 **No authentication.** `RequestedBy` is taken from the request body and trusted.
 Real deployments would take it from the authenticated principal.
 
-**No chart injection.** The presentation pipeline fills text placeholders and builds
-tables, but it does not create charts. A chart in a `.pptx` holds both an embedded
-workbook and a cached copy of its values, and both must be written or the chart
-renders stale numbers while the spreadsheet behind it is correct. That is the
-deepest part of this kind of pipeline and is not implemented here.
+**One chart type.** Clustered bar only, with a single series. Line, pie and stacked
+variants are each a different element under `c:plotArea` and a different series
+shape; the cache-and-workbook machinery is shared, so adding one is a builder
+alongside `BarChartBuilder` rather than a change to the pipeline. Multi-series
+charts also need a column-selection rule better than "first numeric column", which
+belongs in the request rather than in the generator.
 
 **Synthetic data.** The default data source writes deterministic sample rows rather
 than reading a real system, so the repository demonstrates the pipeline rather than

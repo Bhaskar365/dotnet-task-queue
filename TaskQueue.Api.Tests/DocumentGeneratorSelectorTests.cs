@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using TaskQueue.Api.Charts;
 using TaskQueue.Api.Contracts;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
@@ -23,6 +24,7 @@ public sealed class DocumentGeneratorSelectorTests
         services.AddScoped<IReportDataSource, SyntheticReportDataSource>();
         services.AddScoped<ITemplateSource, GeneratedTemplateSource>();
         services.AddScoped<IDeckMerger, DeckMerger>();
+        services.AddScoped<IChartBuilder, BarChartBuilder>();
         services.AddScoped<SpreadsheetGenerator>();
         services.AddScoped<PresentationGenerator>();
         services.AddScoped<IDocumentGeneratorSelector, DocumentGeneratorSelector>();

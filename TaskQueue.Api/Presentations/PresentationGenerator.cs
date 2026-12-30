@@ -1,10 +1,12 @@
 using System.Globalization;
 using DocumentFormat.OpenXml.Packaging;
 using Microsoft.Extensions.Options;
+using TaskQueue.Api.Charts;
 using TaskQueue.Api.Contracts;
 using TaskQueue.Api.Data;
 using TaskQueue.Api.Documents;
 using A = DocumentFormat.OpenXml.Drawing;
+using C = DocumentFormat.OpenXml.Drawing.Charts;
 using P = DocumentFormat.OpenXml.Presentation;
 
 namespace TaskQueue.Api.Presentations;
@@ -41,9 +43,17 @@ public sealed class PresentationGenerator : IDocumentGenerator
     /// </summary>
     private const int MaxTableRows = 12;
 
+    /// <summary>
+    /// Bars become unreadable before a table does, so the chart is capped tighter
+    /// than <see cref="MaxTableRows"/>. The two caps are independent on purpose:
+    /// they answer different questions about the same data.
+    /// </summary>
+    private const int MaxChartPoints = 8;
+
     private readonly ITemplateSource _templates;
     private readonly IReportDataSource _dataSource;
     private readonly IDeckMerger _merger;
+    private readonly IChartBuilder _charts;
     private readonly DocumentOptions _options;
     private readonly ILogger<PresentationGenerator> _logger;
 
@@ -51,12 +61,14 @@ public sealed class PresentationGenerator : IDocumentGenerator
         ITemplateSource templates,
         IReportDataSource dataSource,
         IDeckMerger merger,
+        IChartBuilder charts,
         IOptions<DocumentOptions> options,
         ILogger<PresentationGenerator> logger)
     {
         _templates = templates;
         _dataSource = dataSource;
         _merger = merger;
+        _charts = charts;
         _options = options.Value;
         _logger = logger;
     }
@@ -125,10 +137,69 @@ public sealed class PresentationGenerator : IDocumentGenerator
         SetText(slidePart, GeneratedTemplateSource.SubtitleShape,
             $"{section} - {data.Rows.Count:N0} rows - generated {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC");
         ReplaceWithTable(slidePart, GeneratedTemplateSource.TableShape, data);
+        ReplaceWithChart(slidePart, GeneratedTemplateSource.ChartShape, data, section);
 
         slidePart.Slide.Save();
         return deckPath;
     }
+
+    /// <summary>
+    /// Swap the named placeholder for a chart, on the same terms as the table:
+    /// extents come from the placeholder, so the template decides where it sits.
+    ///
+    /// When the data has no column to plot, the placeholder is replaced by a note
+    /// saying so. The alternative - removing the shape and moving on - produces a
+    /// slide that looks deliberately designed with no chart on it, and nobody can
+    /// tell that from a chart that failed to render.
+    /// </summary>
+    private void ReplaceWithChart(SlidePart slidePart, string shapeName, ReportDataSet data, string section)
+    {
+        var placeholder = FindShape(slidePart, shapeName);
+
+        if (placeholder is null)
+        {
+            _logger.LogWarning("Placeholder {ShapeName} not found in template", shapeName);
+            return;
+        }
+
+        var transform = placeholder.ShapeProperties?.Transform2D;
+        var x = transform?.Offset?.X?.Value ?? 6172200L;
+        var y = transform?.Offset?.Y?.Value ?? 2286000L;
+        var cx = transform?.Extents?.Cx?.Value ?? 5181600L;
+        var cy = transform?.Extents?.Cy?.Value ?? 3657600L;
+
+        var series = ChartSeries.FromDataSet(data, MaxChartPoints);
+
+        if (series is null)
+        {
+            _logger.LogWarning(
+                "Section {Section} has no numeric column; no chart rendered", section);
+
+            SetText(slidePart, shapeName, "No numeric column in this section, so there is nothing to chart.");
+            return;
+        }
+
+        var relationshipId = _charts.AddChart(slidePart, series, $"{series.ValueColumn} by {series.CategoryColumn}");
+
+        placeholder.Parent!.ReplaceChild(
+            BuildChartFrame(relationshipId, x, y, cx, cy),
+            placeholder);
+    }
+
+    private static P.GraphicFrame BuildChartFrame(string relationshipId, long x, long y, long cx, long cy)
+        => new(
+            new P.NonVisualGraphicFrameProperties(
+                new P.NonVisualDrawingProperties { Id = 12U, Name = "data-chart" },
+                new P.NonVisualGraphicFrameDrawingProperties(new A.GraphicFrameLocks { NoGrouping = true }),
+                new P.ApplicationNonVisualDrawingProperties()),
+            new P.Transform(
+                new A.Offset { X = x, Y = y },
+                new A.Extents { Cx = cx, Cy = cy }),
+            new A.Graphic(
+                new A.GraphicData(new C.ChartReference { Id = relationshipId })
+                {
+                    Uri = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+                }));
 
     /// <summary>
     /// Swap the named placeholder for a real PowerPoint table at the same position.
