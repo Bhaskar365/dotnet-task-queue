@@ -9,12 +9,10 @@ using TaskQueue.Api.Queueing;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services
-    .AddControllers()
-    // States serialize as "Queued" / "Completed" rather than 0 / 2. A numeric
-    // enum in a public payload forces every client to keep a copy of the
-    // ordering, and reordering the enum then breaks them silently.
-    .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+// States serialize as "Queued" / "Completed" rather than 0 / 2. A numeric
+// enum in a public payload forces every client to keep a copy of the
+// ordering, and reordering the enum then breaks them silently.
+builder.Services.AddControllers().AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

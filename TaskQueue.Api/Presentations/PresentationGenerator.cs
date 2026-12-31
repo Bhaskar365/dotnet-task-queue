@@ -41,8 +41,16 @@ public sealed class PresentationGenerator : IDocumentGenerator
     /// A deck is a summary medium. Beyond this many rows a slide is unreadable and
     /// the spreadsheet output is the right place for full detail, so the table is
     /// capped and a note records what was omitted.
+    ///
+    /// This is an upper bound on readability, not the only bound. The table must also
+    /// fit the placeholder it is replacing - see <see cref="RowsThatFit"/>.
     /// </summary>
     private const int MaxTableRows = 12;
+
+    // Row heights are fixed, which is what makes the table's height predictable
+    // enough to check against the space available for it.
+    private const long HeaderRowHeight = 370840L;
+    private const long DataRowHeight = 320040L;
 
     /// <summary>
     /// Bars become unreadable before a table does, so the chart is capped tighter
@@ -260,19 +268,38 @@ public sealed class PresentationGenerator : IDocumentGenerator
         var cx = extents?.Cx?.Value ?? 10515600L;
         var cy = extents?.Cy?.Value ?? 3657600L;
 
-        var rows = data.Rows.Take(MaxTableRows).ToList();
+        // Two caps, and the smaller wins: what stays readable on a slide, and what
+        // actually fits the space the template allotted. Taking only the first put a
+        // 4.61-inch table in a 4-inch box, so the table overran its placeholder and
+        // the note below it was drawn across the final rows - visible immediately in
+        // the deck, invisible to assertions about row and column counts.
+        var capacity = Math.Min(MaxTableRows, RowsThatFit(cy));
+        var rows = data.Rows.Take(capacity).ToList();
         var frame = BuildTableFrame(data.Columns, rows, x, y, cx, cy);
 
         // Replace rather than hide: a leftover empty text box sits on top of the
         // table and intercepts clicks in PowerPoint.
         placeholder.Parent!.ReplaceChild(frame, placeholder);
 
-        if (data.Rows.Count > MaxTableRows)
+        if (data.Rows.Count > rows.Count)
         {
-            AppendNote(slidePart, x, y + cy, cx,
-                $"Showing {MaxTableRows:N0} of {data.Rows.Count:N0} rows. Full detail is in the spreadsheet output.");
+            // Positioned from the table's real height, not the placeholder's, so it
+            // clears the last row whatever the row count turns out to be.
+            AppendNote(slidePart, x, y + TableHeight(rows.Count), cx,
+                $"Showing {rows.Count:N0} of {data.Rows.Count:N0} rows. Full detail is in the spreadsheet output.");
         }
     }
+
+    /// <summary>Height of a table with a header and <paramref name="dataRows"/> body rows.</summary>
+    internal static long TableHeight(int dataRows)
+        => HeaderRowHeight + (dataRows * DataRowHeight);
+
+    /// <summary>
+    /// How many body rows fit in <paramref name="available"/> EMU alongside the header.
+    /// At least one, because a table with a header and no rows says nothing.
+    /// </summary>
+    internal static int RowsThatFit(long available)
+        => (int)Math.Max(1, (available - HeaderRowHeight) / DataRowHeight);
 
     private static P.GraphicFrame BuildTableFrame(
         IReadOnlyList<string> columns,
@@ -317,7 +344,7 @@ public sealed class PresentationGenerator : IDocumentGenerator
 
     private static A.TableRow BuildRow(IReadOnlyList<object?> values, bool header)
     {
-        var row = new A.TableRow { Height = header ? 370840L : 320040L };
+        var row = new A.TableRow { Height = header ? HeaderRowHeight : DataRowHeight };
 
         foreach (var value in values)
         {

@@ -161,9 +161,12 @@ public sealed class PackageIntegrityTests : IDisposable
         var tables = slide.Descendants<A.Table>().ToList();
         Assert.Single(tables);
 
-        // Header plus the capped row count.
+        // Header plus however many body rows fit the placeholder. Hardcoding 13 here
+        // is what let the overflow bug through: the assertion agreed with the code
+        // and both disagreed with the slide.
+        var expectedBodyRows = Math.Min(12, PresentationGenerator.RowsThatFit(3657600L));
         var rows = tables[0].Descendants<A.TableRow>().ToList();
-        Assert.Equal(13, rows.Count);
+        Assert.Equal(expectedBodyRows + 1, rows.Count);
 
         // Column count must match the grid, or PowerPoint renders a ragged table.
         var gridColumns = tables[0].Descendants<A.GridColumn>().Count();

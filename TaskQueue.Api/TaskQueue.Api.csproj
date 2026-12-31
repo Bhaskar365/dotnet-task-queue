@@ -13,4 +13,14 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.6.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!--
+      Geometry helpers are internal rather than public: they are part of how the slide
+      is laid out, not part of the API surface. The tests assert on them directly
+      because the alternative is asserting that a table and a note do not overlap by
+      rendering the deck, which no test can do.
+    -->
+    <InternalsVisibleTo Include="TaskQueue.Api.Tests" />
+  </ItemGroup>
+
 </Project>

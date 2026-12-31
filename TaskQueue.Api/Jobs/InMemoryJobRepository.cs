@@ -83,11 +83,7 @@ public sealed class InMemoryJobRepository : IJobRepository
 
     public Task<IReadOnlyList<JobRecord>> ListAsync(int limit = 100, CancellationToken cancellationToken = default)
     {
-        IReadOnlyList<JobRecord> page = _jobs.Values
-            .OrderByDescending(j => j.CreatedOnUtc)
-            .Take(limit)
-            .ToList();
-
+        IReadOnlyList<JobRecord> page = _jobs.Values.OrderByDescending(j => j.CreatedOnUtc).Take(limit).ToList();
         return Task.FromResult(page);
     }
 
